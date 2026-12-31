@@ -54,7 +54,7 @@
     }
   },
   "devDependencies": {
-    "electron": "^44.13.4",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   }
 }
