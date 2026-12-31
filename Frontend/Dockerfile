@@ -14,7 +14,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM nginx:1.30-alpine AS runtime
+FROM nginx:1.31-alpine AS runtime
 # The image turns templates into conf.d/*.conf at start-up, substituting environment variables
 ENV API_URL=http://localhost:3000
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
