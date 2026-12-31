@@ -1,5 +1,6 @@
 using Backend.Models;
 using Backend.Services;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using System.Text.Json;
@@ -23,8 +24,11 @@ namespace Backend.Routes
         private static IEnumerable<string?> TransferIds(EndpointFilterInvocationContext context)
         {
             var request = context.Body<TransferRequest>();
-            return [.. request?.SourceIds ?? [], request?.DestinationId];
+            return (request?.SourceIds ?? []).Append(request?.DestinationId);
         }
+
+        private static bool HasMoreIdsThan(DeleteRequest? request, int max) =>
+            request?.ids.ValueKind == JsonValueKind.Array && request.ids.GetArrayLength() > max;
 
         // The ids of a bulk delete (one string or a list of them), or null if the body is neither. An
         // entry that isn't an id in the 36-character form is null: its text is never copied, as it can
@@ -51,6 +55,8 @@ namespace Backend.Routes
         // Maps all file-related API endpoints
         public static void MapFileRoutes(this IEndpointRouteBuilder app)
         {
+            var idList = IdListLimit.For(app);
+
             // Uploads a file and stores metadata in the database
             app.MapPost("/upload", async (
                 ClaimsPrincipal user,
@@ -91,7 +97,9 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(413)
                 .Produces<ErrorResponse>(507)
                 .WithMetadata(new MultipartUploadMetadata()).RequireAuthorization()
-                .LogsOtherAccountIds(OwnedKind.Item, c => c.HttpContext.Request.HasFormContentType ? [c.HttpContext.Request.Form["parentId"].FirstOrDefault()] : []);
+                .LogsOtherAccountIds(OwnedKind.Item,
+                    // Only a form that was read: one that was too large can't be read again
+                    c => [c.HttpContext.Features.Get<IFormFeature>()?.Form?["parentId"].FirstOrDefault()]);
 
             // Create folder metadata in the database
             app.MapPost("/folder", async (
@@ -203,7 +211,7 @@ namespace Backend.Routes
                 .Produces(200, contentType: "application/zip")
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(429)
-                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .Produces<ErrorResponse>(404).RequireAuthorization().WithMetadata(idList)
                 .LogsOtherAccountIds(OwnedKind.Item, c => c.Body<ZipDownloadRequest>()?.Ids);
 
             // Renames a file or folder
@@ -237,7 +245,7 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(409).RequireAuthorization()
+                .Produces<ErrorResponse>(409).RequireAuthorization().WithMetadata(idList)
                 .LogsOtherAccountIds(OwnedKind.Item, TransferIds);
 
             // Copies files/folders into another folder (destinationId null = root)
@@ -265,7 +273,7 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(413)
                 .Produces<ErrorResponse>(429)
-                .Produces<ErrorResponse>(507).RequireAuthorization()
+                .Produces<ErrorResponse>(507).RequireAuthorization().WithMetadata(idList)
                 .LogsOtherAccountIds(OwnedKind.Item, TransferIds);
 
             // Moves a file or folder (and everything inside it) to the recycle bin
@@ -292,12 +300,13 @@ namespace Backend.Routes
                 DatabaseServices db) =>
             {
                 var userId = user.GetUserId();
+                // Counted before the list is built
+                if (HasMoreIdsThan(request, RequestLimits.MaxIds(config)))
+                    return Results.BadRequest(new { error = RequestLimits.TooManyIds(RequestLimits.MaxIds(config)) });
+
                 var ids = ReadIds(request);
                 if (ids == null)
                     return Results.BadRequest(new { error = "Invalid ids format" });
-
-                if (ids.Count > RequestLimits.MaxIds(config))
-                    return Results.BadRequest(new { error = RequestLimits.TooManyIds(RequestLimits.MaxIds(config)) });
 
                 // All or nothing: one answer for another account's ID, one that doesn't exist and text
                 // that isn't an ID
@@ -327,8 +336,13 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(500).RequireAuthorization()
-                .LogsOtherAccountIds(OwnedKind.Item, c => ReadIds(c.Body<DeleteRequest>())?.Select(id => id?.ToString()));
+                .Produces<ErrorResponse>(500).RequireAuthorization().WithMetadata(idList)
+                .LogsOtherAccountIds(OwnedKind.Item, c =>
+                {
+                    var request = c.Body<DeleteRequest>();
+                    var max = RequestLimits.MaxIds(c.HttpContext.RequestServices.GetRequiredService<IConfiguration>());
+                    return HasMoreIdsThan(request, max) ? null : ReadIds(request)?.Select(id => id?.ToString());
+                });
         }
     }
 }

@@ -291,6 +291,121 @@ namespace Backend.Test
             (await a.Client.GetStringAsync($"/download/{others}")).Should().Be("a");
         }
 
+        [Fact]
+        public async Task ARefusalForAnotherReason_StillLogsAnothersId_ButNeverForOnesOwn()
+        {
+            var a = await NewAccountAsync();
+            var others = await UploadFileAsync(a.Client, "a.txt", "a");
+            var b = await NewAccountAsync();
+            var folder = await CreateFolderAsync(b.Client, "f");
+            await UploadFileAsync(b.Client, "x.txt", "inside", folder);
+            var clashing = await UploadFileAsync(b.Client, "x.txt", "outside");
+            Task<HttpResponseMessage> MoveAsync(params string[] ids) =>
+                b.Client.PutAsJsonAsync("/move", new { sourceIds = ids, destinationId = folder });
+
+            // Only B's own and nonexistent IDs: refused, not logged
+            var own = await AnswerAsync(await MoveAsync(clashing, Guid.NewGuid().ToString()));
+            own.status.Should().Be(HttpStatusCode.Conflict);
+            (await b.Client.PostAsJsonAsync("/folder", new { name = "f" })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+            Lines.Should().BeEmpty();
+
+            (await AnswerAsync(await MoveAsync(clashing, others))).Should().Be(own);
+            Lines.Should().Equal(Line(b.Email));
+
+            // An action that is already running
+            var userId = (await TestDatabase.ScalarAsync(Factory, "SELECT Id FROM Users WHERE Email = @Email", ("@Email", b.Email)))!
+                .ToString()!.ToLowerInvariant();
+            using (_app.Services.GetRequiredService<UserRestoreLimiter>().TryEnter(userId))
+            {
+                Task<HttpResponseMessage> RestoreAsync(string id) => b.Client.PostAsJsonAsync("/trash/restore", new { ids = new[] { id } });
+                (await RestoreAsync(clashing)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+                Lines.Should().HaveCount(1);
+                (await RestoreAsync(others)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+                Lines.Should().HaveCount(2);
+            }
+        }
+
+        [Fact]
+        public async Task AnUploadTooLargeToRead_IsRefusedWithoutAWarning()
+        {
+            var logs = new CapturingLoggerProvider();
+            var app = WithHost(builder => builder.UseSetting("Storage:MaxUploadBytes", "800"), NewApp(logs));
+            var a = await NewAccountAsync();
+            var folder = await CreateFolderAsync(a.Client, "f");
+            var b = await NewAccountAsync(app);
+            var form = new MultipartFormDataContent
+            {
+                { new StringContent(folder), "parentId" },
+                { new ByteArrayContent(new byte[2 * 1024 * 1024]), "file", "big.bin" }
+            };
+
+            (await b.Client.PostAsync("/upload", form)).StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+
+            logs.Messages.Select(m => m.Message).Should().NotContain(m => m.StartsWith("Could not check a refused request"));
+            Events(logs, "access_denied").Should().BeEmpty();
+        }
+
+        // On a real server: the in-memory one has no body size limit
+        private HttpClient RealClient(Account account, params (string key, string value)[] settings)
+        {
+            var kestrel = WithHost(builder =>
+            {
+                foreach (var (key, value) in settings)
+                    builder.UseSetting(key, value);
+            }, _app);
+            kestrel.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            var client = kestrel.CreateClient();
+            client.DefaultRequestHeaders.Authorization = account.Client.DefaultRequestHeaders.Authorization;
+            return client;
+        }
+
+        private static readonly (HttpMethod method, string url, string property)[] IdListRoutes =
+        [
+            (HttpMethod.Delete, "/delete", "ids"),
+            (HttpMethod.Post, "/download/zip", "ids"),
+            (HttpMethod.Put, "/move", "sourceIds"),
+            (HttpMethod.Post, "/copy", "sourceIds"),
+            (HttpMethod.Post, "/trash/restore", "ids"),
+        ];
+
+        private static Task<HttpResponseMessage> SendIdsAsync(HttpClient client, (HttpMethod method, string url, string property) route, string[] ids) =>
+            client.SendAsync(new HttpRequestMessage(route.method, route.url)
+            {
+                Content = JsonContent.Create(new Dictionary<string, string[]> { [route.property] = ids })
+            });
+
+        private static string[] NewIds(int count) => Enumerable.Range(0, count).Select(_ => Guid.NewGuid().ToString()).ToArray();
+
+        [Fact]
+        public async Task RoutesThatListIds_RefuseAHugeBody_AndTakeAsManyIdsAsAllowed()
+        {
+            var b = await NewAccountAsync();
+            using var client = RealClient(b);
+            var huge = Enumerable.Repeat("", 500_000).ToArray(); // about 1.5 MB
+
+            foreach (var route in IdListRoutes)
+            {
+                (await SendIdsAsync(client, route, huge)).StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge, route.url);
+
+                var most = await SendIdsAsync(client, route, NewIds(10_000));
+                most.StatusCode.Should().Be(HttpStatusCode.NotFound, route.url);
+
+                var over = await SendIdsAsync(client, route, NewIds(10_001));
+                over.StatusCode.Should().Be(HttpStatusCode.BadRequest, route.url);
+                (await ReadJsonAsync(over)).GetProperty("error").GetString().Should().Contain("Too many items selected");
+            }
+        }
+
+        [Fact]
+        public async Task ARaisedIdLimit_RaisesTheBodyLimitWithIt()
+        {
+            var b = await NewAccountAsync();
+            using var client = RealClient(b, ("Limits:MaxIdsPerRequest", "40000")); // about 1.6 MB of IDs
+
+            foreach (var route in IdListRoutes)
+                (await SendIdsAsync(client, route, NewIds(40_000))).StatusCode.Should().Be(HttpStatusCode.NotFound, route.url);
+        }
+
         private sealed class FailingCheck(DatabaseServices db) : OtherAccountCheck(db)
         {
             public override Task<bool> BelongsToAnotherAsync(OwnedKind kind, IReadOnlyCollection<Guid> ids, string userId) =>

@@ -229,7 +229,7 @@ memory, so a restart clears them.
 | Restores from the recycle bin running at once per signed-in account | 1 | `user-restore` (`PermitLimit` only) |
 | Full file list and recycle bin loads running at once per account, together. Up to 8 more wait, for up to 10 seconds | 2 | `listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
 | Shared-folder pages being listed at once per share link (one at a time per visitor address). Up to 16 more wait, for up to 10 seconds | 2 | `share-listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
-| Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
+| Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`). The request body of these routes is limited to 1 MB, or more if this is raised enough to need it; a larger one gets 413 |
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 | Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
 

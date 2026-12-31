@@ -316,6 +316,13 @@ namespace Backend
                     await context.Response.WriteAsJsonAsync(new { error = "The server is busy. Please try again in a moment." });
                     return;
                 }
+                // Thrown while binding a body over its limit (in Development; otherwise the 413 is set directly)
+                if (error is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge })
+                {
+                    context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                    await context.Response.WriteAsJsonAsync(new { error = "The request is too large." });
+                    return;
+                }
                 app.Logger.LogError(error, "Unhandled error on {Method} {Path}", context.Request.Method, context.Request.Path);
 
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;

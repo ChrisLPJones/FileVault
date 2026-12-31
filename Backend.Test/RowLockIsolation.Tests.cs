@@ -56,6 +56,54 @@ namespace Backend.Test
         }
 
         [Fact]
+        public async Task AnotherUsersLockedRows_NeverBlockTheFileOwnershipQueries()
+        {
+            await using var db = await FreshDatabase.CreateAsync();
+            await using var factory = db.CreateFactory(_baseFactory);
+            await TestAccounts.CreateAsync(factory, "admin");
+            var other = await TestAccounts.CreateAsync(factory, "other");
+            var blocker = await TestAccounts.CreateAsync(factory, "blocker");
+            using var scope = factory.Services.CreateScope();
+            var data = scope.ServiceProvider.GetRequiredService<DatabaseServices>();
+
+            // A few rows each (the starter folders): the small table where a scan was chosen
+            async Task<Guid[]> ItemsOfAsync(string userId) =>
+                (await data.GetFilesFromDb(userId)).Select(f => Guid.Parse(f._id!)).ToArray();
+            var own = await ItemsOfAsync(other.UserId);
+            var blocked = await ItemsOfAsync(blocker.UserId);
+            own.Should().NotBeEmpty();
+            blocked.Should().NotBeEmpty();
+
+            await using var holder = new SqlConnection(db.ConnectionString);
+            await holder.OpenAsync();
+            await using var transaction = (SqlTransaction)await holder.BeginTransactionAsync();
+            await using var spid = new SqlCommand("SELECT CAST(@@SPID AS INT)", holder, transaction);
+            var watch = new Watch(db.ConnectionString, (int)(await spid.ExecuteScalarAsync())!);
+            try
+            {
+                await using (var lockRows = new SqlCommand("UPDATE Files SET UpdatedAt = UpdatedAt WHERE UserId = @U", holder, transaction))
+                {
+                    lockRows.Parameters.AddWithValue("@U", Guid.Parse(blocker.UserId));
+                    (await lockRows.ExecuteNonQueryAsync()).Should().BeGreaterThanOrEqualTo(blocked.Length);
+                }
+
+                Guid[] missing = [Guid.NewGuid()];
+                (await watch.Promptly(data.OwnsAllItemsAsync(own, other.UserId), "checking one's own items")).Should().BeTrue();
+                (await watch.Promptly(data.OwnsAllItemsAsync(missing, other.UserId), "checking a missing item")).Should().BeFalse();
+                (await watch.Promptly(data.AnyBelongsToAnotherAsync(OwnedKind.Item, own, other.UserId), "looking up one's own items")).Should().BeFalse();
+                (await watch.Promptly(data.AnyBelongsToAnotherAsync(OwnedKind.Item, missing, other.UserId), "looking up a missing item")).Should().BeFalse();
+
+                // And the watch does see a lookup that has to read a locked row
+                var waits = () => watch.Promptly(data.AnyBelongsToAnotherAsync(OwnedKind.Item, blocked, other.UserId), "looking up the blocker's items");
+                (await waits.Should().ThrowAsync<XunitException>()).WithMessage("*waited for rows locked*");
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+            }
+        }
+
+        [Fact]
         public async Task AnotherUsersLockedRows_NeverBlockTokenSessionAndChallengeQueries()
         {
             await using var db = await FreshDatabase.CreateAsync();

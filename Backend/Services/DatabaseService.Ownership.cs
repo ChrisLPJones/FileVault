@@ -20,12 +20,16 @@ public partial class DatabaseServices
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
 
+        // Seeks by ID: on a small Files table a scan is picked otherwise, which waits for other users'
+        // locked rows. The index is part of the Files table's definition.
+        var hints = kind == OwnedKind.Item ? "FORCESEEK, INDEX (UQ_Files_GUID)" : "FORCESEEK";
+
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
         await using var command = new SqlCommand($@"
             SELECT TOP (1) 1 FROM OPENJSON(@Ids) WITH (Id {type} '$') i
-            INNER JOIN {table} t WITH (FORCESEEK) ON t.{column} = i.Id
+            INNER JOIN {table} t WITH ({hints}) ON t.{column} = i.Id
             WHERE t.UserId <> @UserId", connection);
         command.CommandTimeout = 5;
         command.Parameters.AddWithValue("@Ids", JsonSerializer.Serialize(ids));
@@ -34,7 +38,10 @@ public partial class DatabaseServices
     }
 
     // True if every ID is a file or folder of this account, whether or not it is in the recycle bin
-    public async Task<bool> OwnsAllItemsAsync(IReadOnlyCollection<Guid> ids, string userId)
+    public Task<bool> OwnsAllItemsAsync(IReadOnlyCollection<Guid> ids, string userId) =>
+        RetryOnDeadlockAsync(() => OwnsAllItemsOnceAsync(ids, userId));
+
+    private async Task<bool> OwnsAllItemsOnceAsync(IReadOnlyCollection<Guid> ids, string userId)
     {
         if (ids.Count == 0)
             return true;
@@ -45,7 +52,8 @@ public partial class DatabaseServices
         // The IDs serialise in the lowercase 36-character form, which is how they are stored
         await using var command = new SqlCommand(@"
             SELECT COUNT(*) FROM OPENJSON(@Ids) WITH (Id NVARCHAR(100) '$') i
-            WHERE NOT EXISTS (SELECT 1 FROM Files f WHERE f.GUID = i.Id AND f.UserId = @UserId)", connection);
+            WHERE NOT EXISTS (SELECT 1 FROM Files f WITH (FORCESEEK, INDEX (UQ_Files_GUID))
+                              WHERE f.GUID = i.Id AND f.UserId = @UserId)", connection);
         command.Parameters.AddWithValue("@Ids", JsonSerializer.Serialize(ids));
         command.Parameters.AddWithValue("@UserId", userId);
         return Convert.ToInt32(await command.ExecuteScalarAsync()) == 0;

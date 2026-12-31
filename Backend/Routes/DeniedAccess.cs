@@ -19,8 +19,10 @@ namespace Backend.Routes
             route.AddEndpointFilter(async (context, next) =>
             {
                 var result = await next(context);
-                // The refusals an ID can cause: 404, or 400 "Parent folder not found"
-                if (result is IStatusCodeHttpResult { StatusCode: 400 or 404 })
+                // Every refusal of the request itself: an ID can cause it, or something else can be checked
+                // first (a taken name, the size or space left, an action already running; the rate
+                // limiter's 429s never get this far). Not 401/403, which are logged where they happen.
+                if (result is IStatusCodeHttpResult { StatusCode: 400 or 404 or 409 or 413 or 429 or 507 })
                     await CheckAsync(context, kind, ids);
                 return result;
             });
@@ -38,9 +40,10 @@ namespace Backend.Routes
             var http = context.HttpContext;
             try
             {
-                var named = ids(context)?.ToList() ?? [];
                 // Longer requests are refused for their length (one over, for a destination folder)
-                if (named.Count > RequestLimits.MaxIds(http.RequestServices.GetRequiredService<IConfiguration>()) + 1)
+                var most = RequestLimits.MaxIds(http.RequestServices.GetRequiredService<IConfiguration>()) + 1;
+                var named = ids(context) ?? [];
+                if (named.TryGetNonEnumeratedCount(out var count) && count > most)
                     return;
 
                 var guids = new HashSet<Guid>();

@@ -55,7 +55,7 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(429).RequireAuthorization()
+                .Produces<ErrorResponse>(429).RequireAuthorization().WithMetadata(IdListLimit.For(app))
                 .LogsOtherAccountIds(OwnedKind.Item, c => c.Body<RestoreRequest>()?.Ids);
 
             // Deletes one item in the bin for good
