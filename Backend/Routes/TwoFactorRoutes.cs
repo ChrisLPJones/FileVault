@@ -28,8 +28,11 @@ namespace Backend.Routes
 
                 if (outcome == TwoFactorService.ChallengeOutcome.WrongCode)
                 {
-                    securityLog.Log(SecurityEvent.TwoFactorFailed, http,
-                        userId == null ? null : (await db.GetUserByUserId(userId))?.Email ?? SecurityEventLog.UnknownUser);
+                    // No claim here (not signed in); a failing lookup must not break the response
+                    string? failedUser = SecurityEventLog.UnknownUser;
+                    try { failedUser = userId == null ? null : (await db.GetUserByUserId(userId))?.Email ?? SecurityEventLog.UnknownUser; }
+                    catch { failedUser = null; }
+                    securityLog.Log(SecurityEvent.TwoFactorFailed, http, failedUser);
                     return Results.Json(new { error = "That code isn't valid" }, statusCode: 401);
                 }
 
@@ -128,7 +131,7 @@ namespace Backend.Routes
                 var others = (await db.GetActiveSessionsAsync(userId)).Count(s => s.Id != current);
                 await db.RevokeOtherSessionsAsync(userId, current);
 
-                securityLog.Log(SecurityEvent.TwoFactorChanged, http, (await db.GetUserByUserId(userId))?.Email);
+                securityLog.Log(SecurityEvent.TwoFactorChanged, http, SecurityEventLog.EmailClaim(user));
                 return Results.Ok(new TwoFactorEnabledResponse(codes, others));
             })
                 .WithTags("Two-factor authentication")
@@ -183,12 +186,12 @@ namespace Backend.Routes
                 var userId = user.GetUserId();
                 if (!await twoFactor.VerifyAsync(userId, request?.Code, null))
                 {
-                    securityLog.Log(SecurityEvent.TwoFactorFailed, http, (await db.GetUserByUserId(userId))?.Email);
+                    securityLog.Log(SecurityEvent.TwoFactorFailed, http, SecurityEventLog.EmailClaim(user));
                     return Results.BadRequest(new { error = "That code isn't valid" });
                 }
 
                 var recoveryCodes = await twoFactor.RegenerateRecoveryCodesAsync(userId);
-                securityLog.Log(SecurityEvent.TwoFactorChanged, http, (await db.GetUserByUserId(userId))?.Email);
+                securityLog.Log(SecurityEvent.TwoFactorChanged, http, SecurityEventLog.EmailClaim(user));
                 return Results.Ok(new RecoveryCodesResponse(recoveryCodes));
             })
                 .WithTags("Two-factor authentication")
