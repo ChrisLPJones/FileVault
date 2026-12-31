@@ -155,7 +155,7 @@ services:
           done
           # A week once this month's file is in; else (not published yet, or the download failed)
           # look for it again in 6 hours, keeping whatever is installed
-          if [ "$$(cat "$$marker" 2>/dev/null)" = "$$(printf '%04d-%02d' "$$y" "$$m")" ]; then sleep 604800; else sleep 21600; fi
+          if [ -s "$$target" ] && [ "$$(cat "$$marker" 2>/dev/null)" = "$$(printf '%04d-%02d' "$$y" "$$m")" ]; then sleep 604800; else sleep 21600; fi
         done
     volumes:
       - geoip_data:/data/geoip

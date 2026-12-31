@@ -143,7 +143,8 @@ namespace Backend.Test
                 builder.UseSetting("RateLimiting:listing:PermitLimit", "1");
                 builder.UseSetting("RateLimiting:listing:QueueLimit", "0");
             }, Factory);
-            kestrel.UseKestrel(0);
+            // UseKestrel(0) binds the default port 5000 here, so two such tests at once collide
+            kestrel.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
             using var real = kestrel.CreateClient();
             real.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
 
@@ -315,6 +316,20 @@ namespace Backend.Test
         [InlineData("https://xn--bcher-kva.evil.test", "api:8080", false)]
         public void ANonAsciiName_MatchesItsPunycodeForm(string origin, string host, bool allowed) =>
             OwnOriginOnly.IsAllowed(Request(origin, host).Request, ["https://bücher.example"]).Should().Be(allowed);
+
+        // .NET throws on these names when asked for their punycode form
+        [Theory]
+        [InlineData("https://\u200d.test", "api:8080", null)]
+        [InlineData("https://evil.test", "xn--a", null)]
+        [InlineData("https://evil.test", "api:8080", "\u200d.test")]
+        public void AnInvalidName_IsRefused(string origin, string host, string? forwarded)
+        {
+            var request = Request(origin, "api").Request;
+            request.Headers.Host = host;
+            if (forwarded != null)
+                request.Headers["X-Forwarded-Host"] = forwarded;
+            OwnOriginOnly.IsAllowed(request, ["https://files.example.com"]).Should().BeFalse();
+        }
 
         [Fact]
         public async Task ARefusal_IsLogged_SafelyAndNotEveryTime()

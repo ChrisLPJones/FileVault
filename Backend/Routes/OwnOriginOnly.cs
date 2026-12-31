@@ -51,6 +51,18 @@ namespace Backend.Routes
 
         public static bool IsAllowed(HttpRequest request, string[]? configured)
         {
+            try
+            {
+                return Matches(request, configured);
+            }
+            catch (Exception ex) when (ex is UriFormatException or ArgumentException) // an invalid host name
+            {
+                return false;
+            }
+        }
+
+        private static bool Matches(HttpRequest request, string[]? configured)
+        {
             var sent = request.Headers[HeaderNames.Origin];
             if (StringValues.IsNullOrEmpty(sent) || configured is not { Length: > 0 })
                 return true;
