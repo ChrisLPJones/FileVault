@@ -68,8 +68,7 @@ namespace Backend
                 options.OnRejected = async (context, ct) =>
                 {
                     // One security line per rejection (the user is the email claim of a signed-in request)
-                    context.HttpContext.RequestServices.GetRequiredService<SecurityEventLog>().Log(
-                        SecurityEvent.RateLimited, context.HttpContext, SecurityEventLog.EmailClaim(context.HttpContext.User));
+                    SecurityEventLog.TryLog(SecurityEvent.RateLimited, context.HttpContext);
 
                     // A long window (the hourly sign-up limit) mustn't promise a minute
                     var longWait = false;

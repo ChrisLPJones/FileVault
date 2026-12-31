@@ -56,6 +56,20 @@ namespace Backend.Services
             }
         }
 
+        // For call sites without the service injected: resolves it and reads the signed-in email
+        // inside the same try/catch, so nothing here can break a request
+        public static void TryLog(SecurityEvent securityEvent, HttpContext http)
+        {
+            try
+            {
+                http.RequestServices.GetRequiredService<SecurityEventLog>().Log(securityEvent, http, EmailClaim(http.User));
+            }
+            catch
+            {
+                // Deliberately ignored
+            }
+        }
+
         // The email claim of a signed-in request (null when anonymous or absent)
         public static string? EmailClaim(ClaimsPrincipal? principal) =>
             principal?.Identity?.IsAuthenticated == true
