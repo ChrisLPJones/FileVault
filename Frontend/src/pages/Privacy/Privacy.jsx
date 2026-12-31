@@ -57,6 +57,11 @@ function Privacy() {
                     <li>When you last signed in and the IP address you used. Only the latest sign-in is kept.</li>
                     <li>When you were last active on the site.</li>
                     <li>
+                        A security log kept by the server. It records your email address, your IP address and what
+                        happened for events such as signing in, a failed sign-in, a change to your password or two-factor
+                        setup, hitting a rate limit, or a denied share link or admin page. It never records passwords or codes.
+                    </li>
+                    <li>
                         For each device you are signed in on: a description of it (browser and operating system), its IP
                         address and when it was last used. You can see these under Active sessions in Settings.
                     </li>
@@ -82,8 +87,9 @@ function Privacy() {
                     </li>
                     <li>
                         You can delete your account yourself under Settings. That removes your account, files, share
-                        links and sign-in records.
+                        links and sign-in records. Security log lines are not removed when an account is deleted.
                     </li>
+                    <li>Security log lines are kept for a limited time, then the server's log is rotated or cleared.</li>
                     <li>
                         Files you delete go to the recycle bin and are removed for good after {days(trashRetentionDays)}, or
                         when you empty it.
