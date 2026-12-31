@@ -129,7 +129,8 @@ namespace Backend.Test
             await File.WriteAllBytesAsync(path, bytes);
 
             var kestrel = WithHost(_ => { }, Factory);
-            kestrel.UseKestrel(0);
+            // UseKestrel(0) binds the default port 5000 here, so two such tests at once collide
+            kestrel.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
             using var real = kestrel.CreateClient();
             real.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
 
@@ -203,7 +204,8 @@ namespace Backend.Test
                 builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
                 builder.UseSetting("RateLimiting:share-download:PermitLimit", "1000");
             }, Factory);
-            kestrel.UseKestrel(0);
+            // UseKestrel(0) binds the default port 5000 here, so two such tests at once collide
+            kestrel.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
             using var real = kestrel.CreateClient();
             if (!shared)
                 real.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;

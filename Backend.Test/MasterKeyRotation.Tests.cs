@@ -62,7 +62,7 @@ namespace Backend.Test
         // returns before the server has ended its session, and the command refuses while any other session
         // is listed, so a run right after a stopped app or a test query could be refused for a moment.
         // Counts through a connection that isn't pooled, so the check leaves nothing behind itself.
-        private static async Task WaitForNoOtherSessionsAsync(FreshDatabase db, int seconds = 10)
+        internal static async Task WaitForNoOtherSessionsAsync(FreshDatabase db, int seconds = 10)
         {
             TestDatabaseGuard.AssertTestDatabase(db.ConnectionString);
             var unpooled = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false }.ConnectionString;
