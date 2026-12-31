@@ -5,7 +5,7 @@
 # nginx/15-api-origin.envsh validates it, writes /config.js for the app and derives the
 # Content-Security-Policy origin (see nginx/default.conf.template).
 
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
