@@ -91,7 +91,7 @@ On a phone, the folder tree opens as a drawer and the less-used toolbar actions 
 
 ## Technologies Used
 
-- **Backend**: C# (.NET 8 Minimal APIs), ADO.NET
+- **Backend**: C# (.NET 10 Minimal APIs), ADO.NET
 - **Database**: SQL Server
 - **Frontend**: React 18 (Vite)
 - **Desktop**: Electron
@@ -144,7 +144,7 @@ Hosting it for real (HTTPS reverse proxy, secrets, backups, key rotation, securi
 
 ### Prerequisites
 
-- [.NET 8 SDK](https://dotnet.microsoft.com/)
+- [.NET 10 SDK](https://dotnet.microsoft.com/)
 - [Docker](https://www.docker.com/) (for SQL Server)
 - [Node.js](https://nodejs.org/) 20 or later
 
@@ -239,7 +239,7 @@ To try protected endpoints, call `POST /user/login`, then click **Authorize** an
 
 | Folder | Contents |
 |---|---|
-| `Backend/` | .NET 8 API: routes, services, models, `Docker/` (dev SQL Server and `init.sql`) |
+| `Backend/` | .NET 10 API: routes, services, models, `Docker/` (dev SQL Server and `init.sql`) |
 | `Backend.Test/` | xUnit integration tests |
 | `Frontend/` | React app and its Vitest tests; the file manager UI is in `src/FileManager` ([credits](Frontend/src/FileManager/README.md)) |
 | `Desktop/` | Electron desktop app |

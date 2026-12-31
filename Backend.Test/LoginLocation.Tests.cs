@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Builder;
 using Backend.Models;
 using Backend.Services;
 using FluentAssertions;
@@ -184,6 +185,47 @@ namespace Backend.Test
             var (ip, hasLastLogin) = await StoredLoginAsync(factory, userId);
             ip.Should().NotBe(GbAddress);
             hasLastLogin.Should().BeTrue();
+        }
+
+        // With proxies configured, X-Forwarded-For is believed only from them (the framework's default
+        // loopback entries are cleared). With none configured it is believed from any sender, which
+        // is why the API must then be reachable only through the proxy (docs/DEPLOYMENT.md).
+        [Theory]
+        [InlineData("10.1.2.3", "10.1.2.3", true)]
+        [InlineData("10.1.2.3", "10.9.9.9", false)]
+        [InlineData("127.0.0.1", "10.9.9.9", false)]
+        [InlineData("::1", "10.9.9.9", false)]
+        [InlineData("10.1.2.3", null, true)]
+        public async Task ForwardedAddress_IsTrustedOnlyFromConfiguredProxies(string connection, string? knownProxy, bool trusted)
+        {
+            var factory = NewApp().WithWebHostBuilder(builder =>
+            {
+                if (knownProxy != null)
+                    builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                        new Dictionary<string, string?> { ["ForwardedHeaders:KnownProxies:0"] = knownProxy }));
+                builder.ConfigureTestServices(services =>
+                    services.AddSingleton<IStartupFilter>(new ConnectionAddress(IPAddress.Parse(connection))));
+            });
+            _factories.Add(factory);
+            var client = NewClient(factory);
+            var (email, userId) = await RegisterAsync(factory, client);
+            await TokenAsync(await LoginAsync(client, email), client);
+
+            (await StoredLoginAsync(factory, userId)).ip.Should().Be(trusted ? GbAddress : connection);
+        }
+
+        // Gives requests a connection address, as a real server would
+        private sealed class ConnectionAddress(IPAddress address) : IStartupFilter
+        {
+            public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+            {
+                app.Use((context, nextMiddleware) =>
+                {
+                    context.Connection.RemoteIpAddress = address;
+                    return nextMiddleware();
+                });
+                next(app);
+            };
         }
 
         [Fact]
