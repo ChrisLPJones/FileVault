@@ -86,6 +86,10 @@ services:
       GeoIp__DatabasePath: /data/geoip/GeoLite2-Country.mmdb
       # City and region from the free DB-IP file (see the geoipupdate-dbip service); preferred when present
       GeoIp__CityDatabasePath: /data/geoip/dbip-city-lite.mmdb
+      # One log line per message, no colour codes: FV_SECURITY lines are read by a log collector (see docs/DEPLOYMENT.md)
+      Logging__Console__FormatterName: simple
+      Logging__Console__FormatterOptions__SingleLine: "true"
+      Logging__Console__FormatterOptions__ColorBehavior: Disabled
     ports:
       - "3000:8080"
     volumes:

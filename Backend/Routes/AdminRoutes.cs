@@ -29,9 +29,12 @@ namespace Backend.Routes
                 .AddEndpointFilter(async (context, next) =>
                 {
                     var db = context.HttpContext.RequestServices.GetRequiredService<DatabaseServices>();
-                    return await db.IsAdminAsync(context.HttpContext.User.GetUserId())
-                        ? await next(context)
-                        : Results.Json(new { error = "Administrators only" }, statusCode: StatusCodes.Status403Forbidden);
+                    if (await db.IsAdminAsync(context.HttpContext.User.GetUserId()))
+                        return await next(context);
+
+                    context.HttpContext.RequestServices.GetRequiredService<SecurityEventLog>().Log(
+                        SecurityEvent.AccessDenied, context.HttpContext, SecurityEventLog.EmailClaim(context.HttpContext.User));
+                    return Results.Json(new { error = "Administrators only" }, statusCode: StatusCodes.Status403Forbidden);
                 });
 
             // Every account with its usage and quota

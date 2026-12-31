@@ -81,7 +81,8 @@ namespace Backend.Routes
                 HttpContext http,
                 AuthServices auth,
                 DatabaseServices db,
-                TwoFactorService twoFactor) =>
+                TwoFactorService twoFactor,
+                SecurityEventLog securityLog) =>
             {
                 var login = await ReadJsonAsync<LoginModel>(http.Request);
 
@@ -90,9 +91,12 @@ namespace Backend.Routes
                     string.IsNullOrWhiteSpace(login.Password))
                     return Results.BadRequest(new { error = "Invalid JSON" });
 
-                var userRecord = await auth.ValidateUser(login, db);
+                var (userRecord, foundAccount) = await auth.CheckLoginAsync(login, db);
                 if (userRecord == null)
+                {
+                    securityLog.Log(SecurityEvent.LoginFailed, http, foundAccount?.Email ?? SecurityEventLog.UnknownUser);
                     return Results.Json(new { error = "Invalid email or password" }, statusCode: 401);
+                }
 
                 // Only after the password matched, so this doesn't reveal anything about other accounts
                 if (!await db.IsEmailVerifiedAsync(userRecord.Id.ToString()))
@@ -100,7 +104,10 @@ namespace Backend.Routes
 
                 // Also only after the password matched. No challenge is issued and nothing is recorded.
                 if ((await db.GetUserAuthStateAsync(userRecord.Id.ToString())).Suspended)
+                {
+                    securityLog.Log(SecurityEvent.LoginSuspended, http, userRecord.Email);
                     return Results.Json(new { error = AuthServices.SuspendedMessage, suspended = true }, statusCode: 403);
+                }
 
                 // With two-factor on, the password only earns a short-lived challenge for POST /user/login/2fa
                 if ((await db.GetTwoFactorStateAsync(userRecord.Id.ToString()))?.Enabled == true)
@@ -109,10 +116,14 @@ namespace Backend.Routes
 
                 // Null means the token was refused: suspended after the check above
                 if (await auth.IssueRefreshTokenAsync(userRecord.Id.ToString(), db, http) == null)
+                {
+                    securityLog.Log(SecurityEvent.LoginSuspended, http, userRecord.Email);
                     return Results.Json(new { error = AuthServices.SuspendedMessage, suspended = true }, statusCode: 403);
+                }
 
                 await db.UpdateUserLastLogin(userRecord.Id.ToString(), DeviceDescription.IpAddress(http));
 
+                securityLog.Log(SecurityEvent.LoginOk, http, userRecord.Email);
                 return Results.Ok(new { Success = auth.GetJWTToken(userRecord) });
             })
                 .WithTags("Account")
@@ -248,7 +259,8 @@ namespace Backend.Routes
                 PasswordChangeRequest request,
                 DatabaseServices db,
                 AuthServices auth,
-                AccessTokenGate tokenGate) =>
+                AccessTokenGate tokenGate,
+                SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
                 var account = await db.GetUserByUserId(userId);
@@ -275,6 +287,7 @@ namespace Backend.Routes
 
                 await auth.IssueRefreshTokenAsync(userId, db, http);
 
+                securityLog.Log(SecurityEvent.PasswordChanged, http, account.Email);
                 return Results.Ok(new { Success = "Password changed", Token = auth.GetJWTToken(account) });
             })
                 .WithTags("Account")
