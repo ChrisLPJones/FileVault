@@ -52,3 +52,7 @@ public sealed class ListingSlots(IConfiguration config) : QueuedSlots(config, "l
 
 // A shared folder's page, per share link
 public sealed class ShareListingSlots(IConfiguration config) : QueuedSlots(config, "share-listing", 2, 16);
+
+// One of those at a time for each visitor's address, so one visitor can't fill a link's queue. Another
+// tab's request waits here, without taking a place in the link's queue. Not configurable.
+public sealed class ShareVisitorSlots() : QueuedSlots(new ConfigurationBuilder().Build(), "share-visitor", 1, 2);

@@ -101,6 +101,11 @@ services:
       - "127.0.0.1:5173:80"
 ```
 
+**Which sites may refresh or end a session.** `POST /user/refresh` and `/user/logout` answer 403 to a
+browser request from another site: its `Origin` must be `FRONTEND_URL`, or the address the request
+was sent to (app and API served together). If you serve both from one address, keep `FRONTEND_URL`
+set to it, or have the proxy pass the `Host` header through (as the examples below do).
+
 (The settings behind it are `ForwardedHeaders__Enabled` and `Jwt__SecureRefreshCookie`. To trust
 only specific proxy addresses, set `ForwardedHeaders__KnownProxies__0=10.0.0.5` and so on. With no
 address listed, the headers are accepted from **any** sender.)
@@ -210,6 +215,7 @@ memory, so a restart clears them.
 | Wrong two-factor codes at sign-in for one account | 20 per hour | `2fa-failures` |
 | The same from the address the account last signed in from | 50 per hour | `2fa-known-failures` |
 | Wrong password (or authenticator code) while signed in, per account: change password or email, two-factor settings, delete account. Passwords and codes are counted separately | 10 per 15 minutes | `confirm-failures` |
+| A new password clears the password counts above. The code counts are cleared only by an emailed reset or an administrator setting the password, not by changing it while signed in | | |
 | Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up", email-change link or "someone tried to use your address"). Extra ones are silently not sent | 5 per hour | `address-email` |
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
 | Zip downloads running at once per signed-in account | 2 | `user-zip` (`PermitLimit` only) |
@@ -218,7 +224,7 @@ memory, so a restart clears them.
 | Copies running at once per signed-in account | 1 | `user-copy` (`PermitLimit` only) |
 | Restores from the recycle bin running at once per signed-in account | 1 | `user-restore` (`PermitLimit` only) |
 | Full file list and recycle bin loads running at once per account, together. Up to 8 more wait, for up to 10 seconds | 2 | `listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
-| Shared-folder pages being listed at once per share link. Up to 16 more wait, for up to 10 seconds | 2 | `share-listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
+| Shared-folder pages being listed at once per share link (one at a time per visitor address). Up to 16 more wait, for up to 10 seconds | 2 | `share-listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
 | Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 | Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
@@ -684,7 +690,7 @@ to DB-IP, MaxMind or anyone else. Without a database the location shows "Unknown
    downloads this month's `dbip-city-lite-YYYY-MM.mmdb.gz` from `download.db-ip.com` (last month's if
    it is not published yet), checks it is a valid gzip and database, and installs it atomically as
    `dbip-city-lite.mmdb` in the `geoip_data` volume (about 125 MB; the API loads it into memory). It
-   re-checks weekly and downloads only when a newer month is available.
+   re-checks weekly (6 hours after a failed download) and downloads only when a newer month is available.
 2. The API mounts the volume read-only (`GeoIp__CityDatabasePath` is `/data/geoip/dbip-city-lite.mmdb`),
    prefers it, and picks up a replaced file within the hour.
 3. To turn it off, run `docker compose --profile geoip-dbip down` (or `stop geoipupdate-dbip`) and
@@ -753,7 +759,7 @@ In hosted mode:
   address to ask for a permanent account; leave it empty to leave that sentence out.
 - A public `/privacy` page (linked as "Privacy" from the login, sign-up, share and Settings pages)
   lists what the site keeps and for how long. It is built from the settings above: the inactivity and
-  warning days, `Storage:TrashRetentionDays` (recycle bin), whether a GeoIP database is installed (the sign-in location paragraph) and
+  warning days, `Storage:TrashRetentionDays` (recycle bin; 1 to 36500 days, the API refuses to start on anything else), whether a GeoIP database is installed (the sign-in location paragraph) and
   `HOSTED_CONTACT_EMAIL`, which is shown there as the contact address (publicly; "no contact address"
   if empty). Self-hosted installs have no `/privacy` page (it shows the not-found page). Read it
   before going live and check it matches your setup, e.g. backups keep copies for their retention

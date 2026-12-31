@@ -1,6 +1,8 @@
+using Backend.Routes;
 using Backend.Services;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.SqlClient;
@@ -238,6 +240,135 @@ namespace Backend.Test
         }
     }
 
+    public class ShareVisitorTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
+    {
+        [Fact]
+        public async Task OneVisitorsSecondListing_Waits_WithoutTakingTheLinksSlots()
+        {
+            const string first = "198.51.100.7", second = "203.0.113.9";
+            var app = WithHost(builder =>
+            {
+                builder.UseSetting("RateLimiting:share-listing:PermitLimit", "1");
+                builder.UseSetting("RateLimiting:share-listing:QueueLimit", "0");
+                builder.UseSetting("RateLimiting:share:PermitLimit", "1000");
+                builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
+                builder.ConfigureTestServices(s => s.AddSingleton<IStartupFilter, TestClientIpFilter>());
+            }, Factory);
+            var client = await NewUserAsync(app);
+            var folder = await CreateFolderAsync(client, "shared");
+            var token = await ShareTokenAsync(client, folder);
+            var link = (await TestDatabase.ScalarAsync(Factory, "SELECT Id FROM Shares WHERE ItemId = @Id", ("@Id", folder)))!
+                .ToString()!.ToLowerInvariant();
+            var visitor = Anonymous(app);
+            var turns = app.Services.GetRequiredService<ShareVisitorSlots>();
+
+            var held = await turns.EnterAsync($"{link}|{first}");
+            var waiting = FromAsync(visitor, HttpMethod.Get, $"/s/{token}", first);
+            await Task.Delay(1000);
+            waiting.IsCompleted.Should().BeFalse();
+            // The link's only slot is still free for someone else, and given back once the folder is listed
+            (await FromAsync(visitor, HttpMethod.Get, $"/s/{token}", second)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await FromAsync(visitor, HttpMethod.Get, $"/s/{token}", second)).StatusCode.Should().Be(HttpStatusCode.OK);
+            held!.Dispose();
+            (await waiting).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+    }
+
+    public class OwnOriginTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
+    {
+        private static DefaultHttpContext Request(string? origin, string host, params (string name, string value)[] headers)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString(host);
+            if (origin != null)
+                context.Request.Headers.Origin = origin;
+            foreach (var (name, value) in headers)
+                context.Request.Headers[name] = value;
+            return context;
+        }
+
+        [Theory]
+        // Not a browser; a listed origin, however its entry is written
+        [InlineData(null, "api.example.com", true)]
+        [InlineData("https://files.example.com", "api.example.com", true)]
+        [InlineData("https://FILES.example.com:443", "api.example.com", true)]
+        [InlineData("http://files.example.com", "api.example.com", false)]
+        [InlineData("https://files.example.com.evil.test", "api.example.com", false)]
+        [InlineData("https://evil.test", "api.example.com", false)]
+        [InlineData("null", "api.example.com", false)]
+        // The API's own address, behind a TLS proxy too
+        [InlineData("http://192.168.1.5:3000", "192.168.1.5:3000", true)]
+        [InlineData("https://api.example.com", "api.example.com", true)]
+        [InlineData("http://192.168.1.5:9999", "192.168.1.5:3000", false)]
+        // A proxy that drops the port from Host (nginx $host)
+        [InlineData("http://192.168.1.5:8080", "192.168.1.5", true)]
+        [InlineData("http://192.168.1.6:8080", "192.168.1.5", false)]
+        public void AnOrigin_IsAllowed_WhenListedOrTheRequestsOwn(string? origin, string host, bool allowed) =>
+            OwnOriginOnly.IsAllowed(Request(origin, host).Request, ["https://files.example.com/"]).Should().Be(allowed);
+
+        [Fact]
+        public void AProxyOrTheBrowser_CanVouchForTheOrigin_AndNoListRefusesNothing()
+        {
+            string[] listed = ["http://localhost:5173"];
+            OwnOriginOnly.IsAllowed(Request("http://nas:8080", "api:8080", ("X-Forwarded-Host", "nas:8080")).Request, listed).Should().BeTrue();
+            OwnOriginOnly.IsAllowed(Request("https://nas", "api:8080", ("Sec-Fetch-Site", "same-origin")).Request, listed).Should().BeTrue();
+            OwnOriginOnly.IsAllowed(Request("https://evil.test", "api:8080", ("Sec-Fetch-Site", "same-site")).Request, listed).Should().BeFalse();
+            OwnOriginOnly.IsAllowed(Request("https://evil.test", "api:8080").Request, []).Should().BeTrue();
+            OwnOriginOnly.IsAllowed(Request("https://evil.test", "api:8080").Request, null).Should().BeTrue();
+        }
+
+        [Theory]
+        [InlineData("/user/refresh")]
+        [InlineData("/user/logout")]
+        public async Task RefreshAndLogout_RefuseAnotherSite_AndChangeNothing(string url)
+        {
+            var email = NewEmail();
+            await NewUserAsync(email: email);
+            var browser = Factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+            var login = await browser.PostAsJsonAsync("/user/login", new { email, password = Password });
+            var cookie = login.Headers.GetValues("Set-Cookie").First().Split(';')[0];
+            Task<HttpResponseMessage> PostAsync(string to, string? origin)
+            {
+                var request = new HttpRequestMessage(HttpMethod.Post, to);
+                request.Headers.Add("Cookie", cookie);
+                if (origin != null)
+                    request.Headers.Add("Origin", origin);
+                return browser.SendAsync(request);
+            }
+
+            var refused = await PostAsync(url, "https://evil.test");
+
+            refused.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            refused.Headers.Contains("Set-Cookie").Should().BeFalse();
+            (await PostAsync("/user/refresh", "http://localhost:5173")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Theory]
+        [InlineData("0")]
+        [InlineData("-1")]
+        [InlineData("abc")]
+        [InlineData("1.5")]
+        [InlineData("99999999")]
+        public void ABadTrashRetention_StopsTheApiStarting(string value)
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:TrashRetentionDays"] = value }).Build();
+
+            var check = () => TrashService.RetentionDays(config);
+
+            check.Should().Throw<InvalidOperationException>().WithMessage("*Storage:TrashRetentionDays*");
+        }
+
+        [Theory]
+        [InlineData(null, 30)]
+        [InlineData("", 30)]
+        [InlineData("7", 7)]
+        public void TrashRetention_DefaultsWhenUnset(string? value, int days) =>
+            TrashService.RetentionDays(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:TrashRetentionDays"] = value }).Build()).Should().Be(days);
+    }
+
     public class PathCheckTests
     {
         private static async Task<(int exit, string output)> RunAsync(string connectionString, params string[] args)
@@ -277,6 +408,7 @@ namespace Backend.Test
                 ('deeper',   'detached',N'child',        N'/deleted-folder/kept/child',    'detached'),
                 ('emptybin', NULL,      N'nopath',       NULL,                             'emptybin'),
                 ('orphan',   'missing', N'orphan',       N'/x/orphan',                     NULL),
+                ('lost',     'missing', N'lost',         NULL,                             NULL),
                 ('loopa',    'loopb',   N'a',            N'/a',                            NULL),
                 ('loopb',    'loopa',   N'b',            N'/b',                            NULL)
             ) v(G, P, N, Path, Bin);";
@@ -295,8 +427,8 @@ namespace Backend.Test
             var (checkExit, check) = await RunAsync(db.AppConnectionString);
 
             checkExit.Should().Be(0, check);
-            check.Should().Contain("Items checked: 15").And.Contain("Wrong or missing paths: 7 (5 in folders, 2 in the recycle bin)")
-                .And.Contain("never changed): 3").And.Contain("Nothing was changed").And.NotContain("secret");
+            check.Should().Contain("Items checked: 16").And.Contain("Wrong or missing paths: 7 (5 in folders, 2 in the recycle bin)")
+                .And.Contain("never changed): 4").And.Contain("Nothing was changed").And.NotContain("secret");
             (await PathsAsync(db)).Should().Be(before);
 
             var (repairExit, repair) = await RunAsync(db.AppConnectionString, "--repair");
@@ -306,7 +438,7 @@ namespace Backend.Test
             (await PathsAsync(db)).Should().Be(string.Join(';',
                 "binned=/secret-top/binned", "binwrong=/secret-top/binned/inside", "case=/secret-top/Case",
                 "deeper=/deleted-folder/kept/child", "detached=/deleted-folder/kept", "emptybin=/nopath",
-                "fine=/secret-top/fine", "loopa=/a", "loopb=/b", "null=/secret-top/none", "orphan=/x/orphan",
+                "fine=/secret-top/fine", "loopa=/a", "loopb=/b", "lost=NULL", "null=/secret-top/none", "orphan=/x/orphan",
                 "root=/wrongroot", "stale=/secret-top/secret-stale", "top=/secret-top",
                 "under=/secret-top/secret-stale/file"));
             (await SqlAsync(db, "SELECT CHECKSUM_AGG(CHECKSUM(GUID, FileName, ParentId, UpdatedAt, DeletedAt, TrashRootId)) FROM Files"))

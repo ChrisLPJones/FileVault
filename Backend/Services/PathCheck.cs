@@ -59,8 +59,8 @@ public static class PathCheck
         Result result;
         await using (var counts = await QueryAsync($@"
             SELECT COUNT(*),
-                   COUNT(CASE WHEN f.DeletedAt IS NULL AND {wrong} THEN 1 END),
-                   COUNT(CASE WHEN f.DeletedAt IS NOT NULL AND {wrong} THEN 1 END),
+                   COUNT(CASE WHEN e.Id IS NOT NULL AND f.DeletedAt IS NULL AND {wrong} THEN 1 END),
+                   COUNT(CASE WHEN e.Id IS NOT NULL AND f.DeletedAt IS NOT NULL AND {wrong} THEN 1 END),
                    COUNT(CASE WHEN e.Id IS NULL THEN 1 END)
             FROM Files f LEFT JOIN #Expected e ON e.Id = f.Id;"))
         {

@@ -36,15 +36,20 @@ namespace Backend.Routes
                 ? (knownAddressBucket, $"{account}|{ClientIpKey.From(current)}")
                 : (bucket, account);
 
-        // After a new password: clear the account's counts of failed sign-ins and codes
-        public static async Task ResetSignInLimitsAsync(HttpContext http, DatabaseServices db, string userId, string email)
+        // After a new password: clear the account's counts of failed sign-ins and passwords. The counts of
+        // wrong codes are cleared only when the password came by email or from an administrator (codes):
+        // otherwise whoever knows the password could change it between rounds of guessing codes.
+        public static async Task ResetSignInLimitsAsync(HttpContext http, DatabaseServices db, string userId, string email, bool codes = true)
         {
             var throttle = http.RequestServices.GetRequiredService<FailureThrottle>();
             var account = FailureThrottle.NormaliseEmail(email);
             throttle.Reset(ThrottleBucket.SignIn, account);
-            throttle.Reset(ThrottleBucket.TwoFactor, userId);
             throttle.Reset(ThrottleBucket.ConfirmPassword, userId);
-            throttle.Reset(ThrottleBucket.ConfirmCode, userId);
+            if (codes)
+            {
+                throttle.Reset(ThrottleBucket.TwoFactor, userId);
+                throttle.Reset(ThrottleBucket.ConfirmCode, userId);
+            }
 
             if (System.Net.IPAddress.TryParse(await db.GetLastLoginIpByIdAsync(userId), out var lastIp))
             {

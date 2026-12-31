@@ -216,6 +216,21 @@ describe("refresh failures", () => {
         expect(assign).not.toHaveBeenCalled();
     });
 
+    // e.g. the server refusing the request's Origin
+    it("keeps the session on a 403 and does not redirect", async () => {
+        const token = makeToken();
+        startSession(token);
+        server = (config) =>
+            urlOf(config) === "/user/refresh"
+                ? { status: 403, data: { error: "This request came from a site that isn't allowed" } }
+                : { status: 401, data: { error: "Invalid token" } };
+
+        await expect(api.get("/files")).rejects.toMatchObject({ response: { status: 401 } });
+        expect(getToken()).toBe(token);
+        expect(hasSessionHint()).toBe(true);
+        expect(assign).not.toHaveBeenCalled();
+    });
+
     it("gives the refresh request a 15 second timeout", async () => {
         startSession(makeToken({ expiresIn: -60 }));
         server = () => ({ data: { success: makeToken() } });

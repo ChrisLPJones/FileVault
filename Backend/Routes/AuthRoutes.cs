@@ -182,7 +182,8 @@ namespace Backend.Routes
                 .WithSummary("Get a new access token using the refresh-token cookie")
                 .Produces<TokenResponse>()
                 .Produces<ErrorResponse>(401)
-                .Produces<ErrorResponse>(429).RequireRateLimiting("refresh");
+                .Produces<ErrorResponse>(403)
+                .Produces<ErrorResponse>(429).RequireRateLimiting("refresh").RequireOwnOrigin();
 
             // Logs out: revokes the refresh token and clears its cookie
             app.MapPost("/user/logout", async (
@@ -195,7 +196,8 @@ namespace Backend.Routes
             })
                 .WithTags("Account")
                 .WithSummary("Log out: revokes the refresh token and clears its cookie")
-                .Produces<SuccessResponse>();
+                .Produces<SuccessResponse>()
+                .Produces<ErrorResponse>(403).RequireOwnOrigin();
 
             // Retrieves authenticated user's information
             app.MapGet("/user/info", async (
@@ -302,7 +304,7 @@ namespace Backend.Routes
                 if (!result.Success)
                     return Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
                 tokenGate.Evict(userId);
-                await Throttling.ResetSignInLimitsAsync(http, db, userId, account.Email);
+                await Throttling.ResetSignInLimitsAsync(http, db, userId, account.Email, codes: false);
 
                 // A pending email change was started with the old password: drop it
                 await db.CancelPendingEmailChangeAsync(userId);

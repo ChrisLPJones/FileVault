@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useFiles } from "./FilesContext";
 import { useFileNavigation } from "./FileNavigationContext";
 import { useRecycleBin } from "./RecycleBinContext";
@@ -34,6 +34,9 @@ const keyOf = (location) => toParams(location).toString();
 export default function LocationSync({ isLoading = false, source }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  // A search entry's history state names the place it was started from, which is then the entry
+  // before it, however this one was reached (also with Back or Forward, or after a reload)
+  const entryState = useLocation().state;
   const { files } = useFiles();
   const { currentPath, setCurrentPath } = useFileNavigation();
   const { isBinOpen, openBin, closeBin } = useRecycleBin();
@@ -56,10 +59,6 @@ export default function LocationSync({ isLoading = false, source }) {
   // The address the view was last set from, so a reload of the file list doesn't re-apply it over
   // something the user did meanwhile
   const appliedUrl = useRef(null);
-  // The key of the place a search was started from, while the entry just before the search entry
-  // is that place (then clearing the search can step back to it instead of adding a duplicate)
-  const searchOrigin = useRef(null);
-
   // Address -> view: on load, and for back, forward and edited addresses
   useEffect(() => {
     if (!loaded) return;
@@ -79,11 +78,6 @@ export default function LocationSync({ isLoading = false, source }) {
     }
     const wantedKey = keyOf(wanted);
     if (reloaded && wantedKey === stateKey) return;
-
-    // Going to a place other than the search entry made from the origin ends the origin's use
-    if (searchOrigin.current !== null && !(wanted.q && keyOf({ ...wanted, q: "" }) === searchOrigin.current)) {
-      searchOrigin.current = null;
-    }
 
     if (wantedKey !== stateKey) {
       waitingFor.current = wantedKey;
@@ -127,21 +121,18 @@ export default function LocationSync({ isLoading = false, source }) {
     if (onlySearchChanged && before.q) {
       // Clearing a search that was started from this same place: step back to that entry rather
       // than leave a duplicate of it
-      if (!state.q && searchOrigin.current === stateKey) {
-        searchOrigin.current = null;
+      if (!state.q && entryState?.searchOrigin === stateKey) {
         lastPushed.current = null; // a later Forward to the search entry is a navigation, not our push
         navigate(-1);
         return;
       }
-      if (!state.q) searchOrigin.current = null;
       lastPushed.current = stateKey;
-      setSearchParams(toParams(state), { replace: true });
+      setSearchParams(toParams(state), { replace: true, state: state.q ? entryState : null });
       return;
     }
 
-    searchOrigin.current = onlySearchChanged ? keyOf(before) : null;
     lastPushed.current = stateKey;
-    setSearchParams(toParams(state));
+    setSearchParams(toParams(state), { state: onlySearchChanged ? { searchOrigin: keyOf(before) } : null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, stateKey]);
 

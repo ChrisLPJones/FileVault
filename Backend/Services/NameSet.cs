@@ -5,15 +5,20 @@ namespace Backend.Services;
 // the ones FileServices.GetUniqueName would give.
 public sealed class NameSet(HashSet<string> taken)
 {
-    private readonly Dictionary<(string Name, bool IsDirectory), int> _numbered = new();
+    // Remembered names are matched the way the taken ones are (ignoring case, usually)
+    private readonly Dictionary<bool, Dictionary<string, int>> _numbered = new()
+    {
+        [false] = new(taken.Comparer),
+        [true] = new(taken.Comparer)
+    };
 
     // The name itself if free, else numbered ("report (1).pdf"); it counts as taken from now on
     public string Take(string name, bool isDirectory)
     {
-        var key = (name, isDirectory);
-        var from = _numbered.GetValueOrDefault(key, 1);
+        var numbered = _numbered[isDirectory];
+        var from = numbered.GetValueOrDefault(name, 1);
         var free = FileServices.GetUniqueName(name, isDirectory, taken, ref from);
-        _numbered[key] = from;
+        numbered[name] = from;
         taken.Add(free);
         return free;
     }
@@ -22,6 +27,8 @@ public sealed class NameSet(HashSet<string> taken)
     public void Release(string name)
     {
         taken.Remove(name);
-        _numbered.Clear(); // a number below a remembered one may be free again
+        // A number below a remembered one may be free again
+        _numbered[false].Clear();
+        _numbered[true].Clear();
     }
 }

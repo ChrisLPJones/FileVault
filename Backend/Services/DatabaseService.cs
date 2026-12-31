@@ -505,6 +505,30 @@ public partial class DatabaseServices
     public Task<RegisterResult> RegisterUser(UserModel user, int maxPerHour = 0, int maxPerDay = 0) =>
         RetryOnDeadlockAsync(() => RegisterUserOnceAsync(user, maxPerHour, maxPerDay));
 
+    // Whether the site-wide sign-up limits are used up now (0 = no limit). Not under the lock, so
+    // only good for turning a request away early; RegisterUser decides.
+    public async Task<bool> SignupsPausedAsync(int maxPerHour, int maxPerDay)
+    {
+        if (maxPerHour <= 0 && maxPerDay <= 0)
+            return false;
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        return await SignupLimitReachedAsync(connection, null, maxPerHour, maxPerDay);
+    }
+
+    private static async Task<bool> SignupLimitReachedAsync(SqlConnection connection, SqlTransaction? transaction,
+        int maxPerHour, int maxPerDay)
+    {
+        if (maxPerHour <= 0 && maxPerDay <= 0)
+            return false;
+        await using var count = new SqlCommand(@"
+            SELECT COUNT(CASE WHEN CreatedAt >= DATEADD(hour, -1, GETUTCDATE()) THEN 1 END), COUNT(*)
+            FROM Users WHERE CreatedAt >= DATEADD(day, -1, GETUTCDATE())", connection, transaction);
+        await using var counts = await count.ExecuteReaderAsync();
+        await counts.ReadAsync();
+        return (maxPerHour > 0 && counts.GetInt32(0) >= maxPerHour) || (maxPerDay > 0 && counts.GetInt32(1) >= maxPerDay);
+    }
+
     private async Task<RegisterResult> RegisterUserOnceAsync(UserModel user, int maxPerHour, int maxPerDay)
     {
         await using var connection = new SqlConnection(_connectionString);
@@ -513,21 +537,10 @@ public partial class DatabaseServices
 
         await TakeAdminMembershipLockAsync(connection, transaction);
 
-        if (maxPerHour > 0 || maxPerDay > 0)
+        if (await SignupLimitReachedAsync(connection, transaction, maxPerHour, maxPerDay))
         {
-            await using var count = new SqlCommand(@"
-                SELECT COUNT(CASE WHEN CreatedAt >= DATEADD(hour, -1, GETUTCDATE()) THEN 1 END), COUNT(*)
-                FROM Users WHERE CreatedAt >= DATEADD(day, -1, GETUTCDATE())", connection, transaction);
-            await using (var counts = await count.ExecuteReaderAsync())
-            {
-                await counts.ReadAsync();
-                if ((maxPerHour > 0 && counts.GetInt32(0) >= maxPerHour) || (maxPerDay > 0 && counts.GetInt32(1) >= maxPerDay))
-                {
-                    await counts.CloseAsync();
-                    await transaction.RollbackAsync();
-                    return RegisterResult.SignupsPaused;
-                }
-            }
+            await transaction.RollbackAsync();
+            return RegisterResult.SignupsPaused;
         }
 
         var email = user.Email.Trim().ToLowerInvariant();

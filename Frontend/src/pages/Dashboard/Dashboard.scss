@@ -42,6 +42,14 @@ body {
     }
   }
 
+  // Phones: the hosted notice is a sheet along the bottom, so the toast goes to the top
+  @media (max-width: 600px) {
+    .dashboard-notice {
+      top: 12px;
+      bottom: auto;
+    }
+  }
+
   .dashboard-error {
     position: absolute;
     top: 12px;

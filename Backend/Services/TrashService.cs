@@ -10,7 +10,22 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
 {
     public const int DefaultRetentionDays = 30;
 
-    public TimeSpan Retention => TimeSpan.FromDays(config.GetValue("Storage:TrashRetentionDays", DefaultRetentionDays));
+    private const string RetentionKey = "Storage:TrashRetentionDays";
+    private const int MaxRetentionDays = 36_500;
+
+    public TimeSpan Retention => TimeSpan.FromDays(RetentionDays(config));
+
+    // Unset or empty means the default. Anything else must be a sensible number of days: 0 or less
+    // would empty the bin at once, so the API refuses to start instead (see Program).
+    public static int RetentionDays(IConfiguration config)
+    {
+        var value = config[RetentionKey];
+        if (string.IsNullOrWhiteSpace(value))
+            return DefaultRetentionDays;
+        return int.TryParse(value, out var days) && days is > 0 and <= MaxRetentionDays
+            ? days
+            : throw new InvalidOperationException($"{RetentionKey} must be a whole number of days from 1 to {MaxRetentionDays}.");
+    }
 
     // Move one item to the bin
     public async Task<HttpReturnResult> MoveToTrashAsync(string fileId, DatabaseServices db, string userId)

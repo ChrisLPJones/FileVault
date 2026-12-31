@@ -715,6 +715,22 @@ namespace Backend.Test
         }
 
         [Fact]
+        public async Task APausedSignup_IsRefusedBeforeThePasswordIsHashed()
+        {
+            var api = Api(settings: [("App:Mode", "hosted"), ("Hosted:MaxSignupsPerHour", "1")]);
+            (await RegisterAsync(api.CreateClient(), NewEmail())).StatusCode.Should().Be(HttpStatusCode.OK);
+            using var scope = api.Services.CreateScope();
+            var user = new UserModel { FirstName = "A", LastName = "B", Email = NewEmail(), Password = "Passw0rd1x" };
+
+            var outcome = await scope.ServiceProvider.GetRequiredService<AuthServices>().HashAndRegisterUser(user,
+                scope.ServiceProvider.GetRequiredService<DatabaseServices>(),
+                scope.ServiceProvider.GetRequiredService<HostedOptions>());
+
+            outcome.Should().Be(RegisterResult.SignupsPaused);
+            user.Password.Should().Be("Passw0rd1x");
+        }
+
+        [Fact]
         public async Task DailyLimit_StillCountsOlderAccounts()
         {
             var api = Api(settings: [("App:Mode", "hosted"), ("Hosted:MaxSignupsPerDay", "2")]);

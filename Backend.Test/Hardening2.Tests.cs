@@ -1091,10 +1091,9 @@ namespace Backend.Test
         }
 
         [Theory]
-        [InlineData("change")]
         [InlineData("reset")]
         [InlineData("admin")]
-        public async Task ANewPassword_ClearsTheWrongCodeCount(string how)
+        public async Task ANewPasswordByEmailOrFromAnAdmin_ClearsTheWrongCodeCount(string how)
         {
             const string changed = "Changed1Pass";
             var (email, client) = await UserAsync();
@@ -1105,9 +1104,7 @@ namespace Backend.Test
             (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
 
             HttpResponseMessage response;
-            if (how == "change")
-                response = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
-            else if (how == "reset")
+            if (how == "reset")
             {
                 (await Anonymous(_app).PostAsJsonAsync("/user/forgot-password", new { email })).StatusCode.Should().Be(HttpStatusCode.OK);
                 await SettleAsync();
@@ -1132,6 +1129,40 @@ namespace Backend.Test
             response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
 
             (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+
+        // Otherwise: guess codes, change the password, guess again, with no end
+        [Fact]
+        public async Task ChangingThePasswordWhileSignedIn_DoesNotGiveMoreCodeGuesses()
+        {
+            const string changed = "Changed1Pass";
+            var (email, client) = await UserAsync();
+            await EnableTwoFactorAsync(client);
+            Task<HttpResponseMessage> DisableAsync(HttpClient with, string password) =>
+                with.PostAsJsonAsync("/user/2fa/disable", new { password, code = "000000" });
+            for (var i = 0; i < 3; i++)
+            {
+                await WrongCodeAsync(email);
+                await DisableAsync(client, Password);
+            }
+            (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await DisableAsync(client, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+            var change = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
+            change.StatusCode.Should().Be(HttpStatusCode.OK, await change.Content.ReadAsStringAsync());
+
+            (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            var fresh = await LogInFreshAsync(change);
+            (await DisableAsync(fresh, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        // The client a password change answers with a new access token
+        private async Task<HttpClient> LogInFreshAsync(HttpResponseMessage change)
+        {
+            var client = Anonymous(_app);
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                "Bearer", (await ReadJsonAsync(change)).GetProperty("token").GetString());
+            return client;
         }
 
         [Fact]

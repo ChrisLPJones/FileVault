@@ -177,6 +177,7 @@ namespace Backend
             builder.Services.AddSingleton<UserRestoreLimiter>();
             builder.Services.AddSingleton<ListingSlots>();
             builder.Services.AddSingleton<ShareListingSlots>();
+            builder.Services.AddSingleton<ShareVisitorSlots>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();
@@ -240,6 +241,7 @@ namespace Backend
             app.Logger.LogInformation("FileVault mode: {Mode}", hostedOptions.ModeName);
             SignupRateLimit.Validate(app.Configuration, hostedOptions.IsHosted);
             RequestLimits.Validate(app.Configuration);
+            TrashService.RetentionDays(app.Configuration);
             var diskSpace = app.Services.GetRequiredService<DiskSpace>();
             if (diskSpace.MaxPercent > 0)
             {
