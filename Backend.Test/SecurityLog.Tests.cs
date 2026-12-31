@@ -85,6 +85,40 @@ namespace Backend.Test
             act.Should().NotThrow();
         }
 
+        [Fact]
+        public void TryLog_NeverThrows_AndUsesTheEmailClaim()
+        {
+            // No service in DI, no user: must not throw
+            var empty = new Microsoft.AspNetCore.Http.DefaultHttpContext
+            {
+                RequestServices = new ServiceCollection().BuildServiceProvider(),
+                User = null!,
+            };
+            var act = () => SecurityEventLog.TryLog(SecurityEvent.RateLimited, empty);
+            act.Should().NotThrow();
+            var noServices = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            noServices.Invoking(c => SecurityEventLog.TryLog(SecurityEvent.AccessDenied, c)).Should().NotThrow();
+
+            // Normal use: the email claim of a signed-in user, "-" when anonymous
+            var logs = new CapturingLoggerProvider();
+            var services = new ServiceCollection()
+                .AddLogging(l => l.AddProvider(logs))
+                .AddSingleton<SecurityEventLog>()
+                .BuildServiceProvider();
+            var identity = new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Email, "jo@example.com")], "test");
+            SecurityEventLog.TryLog(SecurityEvent.AccessDenied, new Microsoft.AspNetCore.Http.DefaultHttpContext
+            {
+                RequestServices = services,
+                User = new System.Security.Claims.ClaimsPrincipal(identity),
+            });
+            SecurityEventLog.TryLog(SecurityEvent.RateLimited, new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestServices = services });
+
+            logs.Messages.Select(m => m.Message).Should().Equal(
+                "FV_SECURITY event=access_denied user=jo@example.com ip=-",
+                "FV_SECURITY event=rate_limited user=- ip=-");
+        }
+
         private sealed class ThrowingLogger : ILogger<SecurityEventLog>
         {
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

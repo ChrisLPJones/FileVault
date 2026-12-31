@@ -32,8 +32,7 @@ namespace Backend.Routes
                     if (await db.IsAdminAsync(context.HttpContext.User.GetUserId()))
                         return await next(context);
 
-                    context.HttpContext.RequestServices.GetRequiredService<SecurityEventLog>().Log(
-                        SecurityEvent.AccessDenied, context.HttpContext, SecurityEventLog.EmailClaim(context.HttpContext.User));
+                    SecurityEventLog.TryLog(SecurityEvent.AccessDenied, context.HttpContext);
                     return Results.Json(new { error = "Administrators only" }, statusCode: StatusCodes.Status403Forbidden);
                 });
 

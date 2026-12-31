@@ -90,6 +90,9 @@ services:
       Logging__Console__FormatterName: simple
       Logging__Console__FormatterOptions__SingleLine: "true"
       Logging__Console__FormatterOptions__ColorBehavior: Disabled
+    # The ip= field of FV_SECURITY log lines trusts the CF-Connecting-IP header, so it can be forged
+    # while this port is reachable without the Cloudflare tunnel. Behind a proxy or tunnel, bind it to
+    # 127.0.0.1 as deploy/docker-compose.yml does (see docs/DEPLOYMENT.md, "Security log lines").
     ports:
       - "3000:8080"
     volumes:

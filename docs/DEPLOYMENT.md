@@ -504,7 +504,8 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
 - `ip` is the `CF-Connecting-IP` header when it is a valid address, otherwise the connection's address.
   `X-Forwarded-For` is never used. Trusting `CF-Connecting-IP` is only safe because the API port is
   bound to `127.0.0.1` and reached only through the Cloudflare tunnel: do not publish the API port
-  to anything else, or anyone could write any address into the log.
+  to anything else, or anyone could write any address into the log. The source `docker-compose.yml`
+  publishes `3000:8080` on all interfaces for local use, so there `ip=` can be forged by anyone who reaches that port.
 - Match on the `FV_SECURITY` prefix in the collector's decoder or rule.
 
 ## 6. Security headers
