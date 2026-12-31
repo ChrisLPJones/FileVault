@@ -26,20 +26,24 @@ namespace Backend.Routes
             return [.. request?.SourceIds ?? [], request?.DestinationId];
         }
 
-        // The ids of a bulk delete (one string or a list of them), or null if the body is neither
-        private static List<string>? ReadIds(DeleteRequest? request)
+        // The ids of a bulk delete (one string or a list of them), or null if the body is neither. An
+        // entry that isn't an id in the 36-character form is null: its text is never copied, as it can
+        // be as long as the request allows.
+        private static List<Guid?>? ReadIds(DeleteRequest? request)
         {
+            static Guid? Read(JsonElement element) => element.TryGetGuid(out var id) ? id : null;
+
             if (request?.ids.ValueKind == JsonValueKind.String)
-                return request.ids.GetString() is string id ? [id] : [];
+                return [Read(request.ids)];
             if (request?.ids.ValueKind != JsonValueKind.Array)
                 return null;
 
-            var ids = new List<string>();
+            var ids = new List<Guid?>();
             foreach (var element in request.ids.EnumerateArray())
             {
                 if (element.ValueKind != JsonValueKind.String)
                     return null;
-                ids.Add(element.GetString() ?? "");
+                ids.Add(Read(element));
             }
             return ids;
         }
@@ -295,13 +299,14 @@ namespace Backend.Routes
                 if (ids.Count > RequestLimits.MaxIds(config))
                     return Results.BadRequest(new { error = RequestLimits.TooManyIds(RequestLimits.MaxIds(config)) });
 
-                var distinct = RequestLimits.DistinctIds(ids);
-                // All or nothing: one answer for another account's ID and one that doesn't exist
-                if (!await db.OwnsAllItemsAsync(distinct, userId))
+                // All or nothing: one answer for another account's ID, one that doesn't exist and text
+                // that isn't an ID
+                var distinct = ids.OfType<Guid>().Distinct().ToList();
+                if (ids.Contains(null) || !await db.OwnsAllItemsAsync(distinct, userId))
                     return Results.NotFound(new { error = "File not found." });
 
                 var failed = new List<string>();
-                foreach (var fileId in distinct)
+                foreach (var fileId in distinct.Select(id => id.ToString()))
                 {
                     // Skip items already gone or in the bin, e.g. a child of a folder deleted earlier in this request
                     if (await db.GetItemAsync(fileId, userId) == null)
@@ -323,7 +328,7 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(500).RequireAuthorization()
-                .LogsOtherAccountIds(OwnedKind.Item, c => ReadIds(c.Body<DeleteRequest>()));
+                .LogsOtherAccountIds(OwnedKind.Item, c => ReadIds(c.Body<DeleteRequest>())?.Select(id => id?.ToString()));
         }
     }
 }

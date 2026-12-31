@@ -257,6 +257,40 @@ namespace Backend.Test
             Lines.Should().HaveCount(1);
         }
 
+        [Fact]
+        public async Task BulkDelete_WithTextThatIsNotAnId_DeletesNothing_AndStillLogsAnothersIdOnce()
+        {
+            var a = await NewAccountAsync();
+            var others = await UploadFileAsync(a.Client, "a.txt", "a");
+            var b = await NewAccountAsync();
+            var own = await UploadFileAsync(b.Client, "b.txt", "b");
+            var before = await ListingAsync(b.Client);
+            var longText = Enumerable.Repeat(new string('<', 100_000), 5).ToArray();
+
+            async Task RefusedAsync(object ids)
+            {
+                var refused = await DeleteWithBodyAsync(b.Client, "/delete", new { ids });
+                refused.StatusCode.Should().Be(HttpStatusCode.NotFound);
+                (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Be("File not found.");
+                (await ListingAsync(b.Client)).Should().Be(before, "nothing is deleted");
+            }
+
+            await RefusedAsync(longText);
+            await RefusedAsync(longText.Append(own).ToArray());
+            await RefusedAsync(longText[0]);
+            foreach (var spelling in new[] { $"{{{own}}}", $" {own} ", own.Replace("-", "") })
+                await RefusedAsync(new[] { spelling });
+            Lines.Should().BeEmpty();
+
+            await RefusedAsync(longText.Append(others).Append(own).ToArray());
+            Lines.Should().Equal(Line(b.Email));
+
+            var deleted = await DeleteWithBodyAsync(b.Client, "/delete", new { ids = new[] { own.ToUpperInvariant(), own } });
+            deleted.StatusCode.Should().Be(HttpStatusCode.OK, await deleted.Content.ReadAsStringAsync());
+            (await ListFilesAsync(b.Client)).Select(Id).Should().NotContain(own);
+            (await a.Client.GetStringAsync($"/download/{others}")).Should().Be("a");
+        }
+
         private sealed class FailingCheck(DatabaseServices db) : OtherAccountCheck(db)
         {
             public override Task<bool> BelongsToAnotherAsync(OwnedKind kind, IReadOnlyCollection<Guid> ids, string userId) =>

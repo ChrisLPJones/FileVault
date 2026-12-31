@@ -34,7 +34,7 @@ public partial class DatabaseServices
     }
 
     // True if every ID is a file or folder of this account, whether or not it is in the recycle bin
-    public async Task<bool> OwnsAllItemsAsync(IReadOnlyCollection<string> ids, string userId)
+    public async Task<bool> OwnsAllItemsAsync(IReadOnlyCollection<Guid> ids, string userId)
     {
         if (ids.Count == 0)
             return true;
@@ -42,7 +42,7 @@ public partial class DatabaseServices
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
-        // Text longer than the column comes out of OPENJSON as NULL, which matches nothing
+        // The IDs serialise in the lowercase 36-character form, which is how they are stored
         await using var command = new SqlCommand(@"
             SELECT COUNT(*) FROM OPENJSON(@Ids) WITH (Id NVARCHAR(100) '$') i
             WHERE NOT EXISTS (SELECT 1 FROM Files f WHERE f.GUID = i.Id AND f.UserId = @UserId)", connection);
