@@ -35,6 +35,16 @@ describe("Privacy page", () => {
         expect(screen.getByText("When you were last active on the site.")).toBeInTheDocument();
     });
 
+    it("explains the security log and that its lines survive account deletion", async () => {
+        getSiteInfoAPI.mockResolvedValue(hosted());
+        renderPage();
+
+        expect(await screen.findByText(/A security log kept by the server/)).toHaveTextContent("email address, your IP address");
+        expect(screen.getByText(/never records passwords or codes/)).toBeInTheDocument();
+        expect(screen.getByText(/Security log lines are kept for a limited time/)).toBeInTheDocument();
+        expect(screen.getByText(/Security log lines are not removed when an account is deleted/)).toBeInTheDocument();
+    });
+
     it("uses the singular for one day", async () => {
         getSiteInfoAPI.mockResolvedValue(hosted({ inactiveDays: 2, warningDays: 1 }));
         renderPage();
