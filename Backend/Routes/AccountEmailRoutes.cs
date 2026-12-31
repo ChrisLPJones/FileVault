@@ -43,10 +43,12 @@ namespace Backend.Routes
 
             // Sets a new password using the token from a reset email, and signs out every session
             app.MapPost("/user/reset-password", async (
+                HttpContext http,
                 ResetPasswordRequest request,
                 DatabaseServices db,
                 AuthServices auth,
-                AccessTokenGate tokenGate) =>
+                AccessTokenGate tokenGate,
+                SecurityEventLog securityLog) =>
             {
                 // Check the new password first so a weak one doesn't use up the link
                 var passwordError = AuthServices.ValidatePassword(request?.NewPassword);
@@ -73,6 +75,7 @@ namespace Backend.Routes
                 if (string.Equals(use.Email, user.Email, StringComparison.OrdinalIgnoreCase))
                     await db.ConfirmEmailAsync(use.UserId, distrustPasswordIfPromoted: false);
 
+                securityLog.Log(SecurityEvent.PasswordChanged, http, user.Email);
                 return Results.Ok(new { success = "Password changed. You can log in with your new password." });
             })
                 .WithTags("Account")

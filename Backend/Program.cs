@@ -67,6 +67,10 @@ namespace Backend
                 options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
                 options.OnRejected = async (context, ct) =>
                 {
+                    // One security line per rejection (the user is the email claim of a signed-in request)
+                    context.HttpContext.RequestServices.GetRequiredService<SecurityEventLog>().Log(
+                        SecurityEvent.RateLimited, context.HttpContext, SecurityEventLog.EmailClaim(context.HttpContext.User));
+
                     // A long window (the hourly sign-up limit) mustn't promise a minute
                     var longWait = false;
                     if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
@@ -160,6 +164,7 @@ namespace Backend
             builder.Services.AddScoped<InactiveAccountService>();
             builder.Services.AddMemoryCache();
             builder.Services.AddSingleton<AccessTokenGate>();
+            builder.Services.AddSingleton<SecurityEventLog>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();

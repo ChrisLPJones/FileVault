@@ -111,12 +111,16 @@ namespace Backend.Routes
             app.MapGet("/s/{token}", async (
                 HttpContext http,
                 string token,
-                DatabaseServices db) =>
+                DatabaseServices db,
+                SecurityEventLog securityLog) =>
             {
                 NoStore(http);
                 var resolved = await ShareService.ResolveAsync(token, db);
                 if (!resolved.Ok)
+                {
+                    securityLog.Log(SecurityEvent.ShareDenied, http, null);
                     return Error(resolved.Error);
+                }
 
                 if (resolved.Value.Share.PasswordHash != null)
                     return Results.Ok(new PublicShareInfo(PasswordRequired: true));
@@ -133,15 +137,22 @@ namespace Backend.Routes
             app.MapPost("/s/{token}", async (
                 HttpContext http,
                 string token,
-                DatabaseServices db) =>
+                DatabaseServices db,
+                SecurityEventLog securityLog) =>
             {
                 NoStore(http);
                 var resolved = await ShareService.ResolveAsync(token, db);
                 if (!resolved.Ok)
+                {
+                    securityLog.Log(SecurityEvent.ShareDenied, http, null);
                     return Error(resolved.Error);
+                }
 
                 if (!ShareService.CheckPassword(resolved.Value.Share, await ReadPasswordAsync(http.Request)))
+                {
+                    securityLog.Log(SecurityEvent.ShareDenied, http, null);
                     return Error(ShareService.PasswordRejected);
+                }
 
                 return Results.Ok(await ShareService.DescribeAsync(resolved.Value, db));
             })
@@ -157,15 +168,22 @@ namespace Backend.Routes
                 HttpContext http,
                 string token,
                 ShareService shares,
-                DatabaseServices db) =>
+                DatabaseServices db,
+                SecurityEventLog securityLog) =>
             {
                 NoStore(http);
                 var resolved = await ShareService.ResolveAsync(token, db);
                 if (!resolved.Ok)
+                {
+                    securityLog.Log(SecurityEvent.ShareDenied, http, null);
                     return Error(resolved.Error);
+                }
 
                 if (!ShareService.CheckPassword(resolved.Value.Share, await ReadPasswordAsync(http.Request)))
+                {
+                    securityLog.Log(SecurityEvent.ShareDenied, http, null);
                     return Error(ShareService.PasswordRejected);
+                }
 
                 var download = await shares.OpenDownloadAsync(resolved.Value, db);
                 if (!download.Ok)

@@ -109,7 +109,12 @@ namespace Backend.Services
 
         // Returns the user, or null if the email/password is wrong. Doesn't record a login: that happens
         // when a session is issued (see DatabaseServices.UpdateUserLastLogin).
-        public async Task<UserModel?> ValidateUser(LoginModel user, DatabaseServices db)
+        public async Task<UserModel?> ValidateUser(LoginModel user, DatabaseServices db) =>
+            (await CheckLoginAsync(user, db)).Valid;
+
+        // Like ValidateUser, but also returns the account found by the identifier (null when there is
+        // none) even if the password was wrong, so the caller can log which account was attacked
+        public async Task<(UserModel? Valid, UserModel? Account)> CheckLoginAsync(LoginModel user, DatabaseServices db)
         {
             var identifier = user.Identifier;
             var userRecord = await db.GetUserByEmail(identifier);
@@ -118,13 +123,13 @@ namespace Backend.Services
             {
                 // Spend the same time as a real check so response timing doesn't reveal which accounts exist
                 BCrypt.Net.BCrypt.Verify(user.Password, DummyHash);
-                return null;
+                return (null, null);
             }
 
             if (!BCrypt.Net.BCrypt.Verify(user.Password, userRecord.Password))
-                return null;
+                return (null, userRecord);
 
-            return userRecord;
+            return (userRecord, userRecord);
         }
 
         private static readonly string DummyHash = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString());

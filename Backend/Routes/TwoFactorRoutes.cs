@@ -16,7 +16,8 @@ namespace Backend.Routes
                 TwoFactorLoginRequest? request,
                 TwoFactorService twoFactor,
                 AuthServices auth,
-                DatabaseServices db) =>
+                DatabaseServices db,
+                SecurityEventLog securityLog) =>
             {
                 if (request == null ||
                     (string.IsNullOrWhiteSpace(request.Code) && string.IsNullOrWhiteSpace(request.RecoveryCode)))
@@ -26,7 +27,11 @@ namespace Backend.Routes
                     request.ChallengeToken, request.Code, request.RecoveryCode);
 
                 if (outcome == TwoFactorService.ChallengeOutcome.WrongCode)
+                {
+                    securityLog.Log(SecurityEvent.TwoFactorFailed, http,
+                        userId == null ? null : (await db.GetUserByUserId(userId))?.Email ?? SecurityEventLog.UnknownUser);
                     return Results.Json(new { error = "That code isn't valid" }, statusCode: 401);
+                }
 
                 var user = userId == null ? null : await db.GetUserByUserId(userId);
                 if (user == null)
@@ -34,13 +39,20 @@ namespace Backend.Routes
 
                 // Suspended between the password and the code
                 if ((await db.GetUserAuthStateAsync(user.Id.ToString())).Suspended)
+                {
+                    securityLog.Log(SecurityEvent.LoginSuspended, http, user.Email);
                     return Results.Json(new { error = AuthServices.SuspendedMessage, suspended = true }, statusCode: 403);
+                }
 
                 // Null means the token was refused: suspended after the check above
                 if (await auth.IssueRefreshTokenAsync(user.Id.ToString(), db, http) == null)
+                {
+                    securityLog.Log(SecurityEvent.LoginSuspended, http, user.Email);
                     return Results.Json(new { error = AuthServices.SuspendedMessage, suspended = true }, statusCode: 403);
+                }
 
                 await db.UpdateUserLastLogin(user.Id.ToString(), DeviceDescription.IpAddress(http));
+                securityLog.Log(SecurityEvent.LoginOk, http, user.Email);
                 return Results.Ok(new { Success = auth.GetJWTToken(user) });
             })
                 .WithTags("Account")
@@ -103,7 +115,8 @@ namespace Backend.Routes
                 TwoFactorCodeRequest? request,
                 TwoFactorService twoFactor,
                 DatabaseServices db,
-                AuthServices auth) =>
+                AuthServices auth,
+                SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
                 var codes = await twoFactor.EnableAsync(userId, request?.Code);
@@ -115,6 +128,7 @@ namespace Backend.Routes
                 var others = (await db.GetActiveSessionsAsync(userId)).Count(s => s.Id != current);
                 await db.RevokeOtherSessionsAsync(userId, current);
 
+                securityLog.Log(SecurityEvent.TwoFactorChanged, http, (await db.GetUserByUserId(userId))?.Email);
                 return Results.Ok(new TwoFactorEnabledResponse(codes, others));
             })
                 .WithTags("Two-factor authentication")
@@ -126,10 +140,12 @@ namespace Backend.Routes
 
             // Turns 2FA off (needs the password and a code or recovery code)
             app.MapPost("/user/2fa/disable", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 TwoFactorDisableRequest? request,
                 DatabaseServices db,
-                TwoFactorService twoFactor) =>
+                TwoFactorService twoFactor,
+                SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
                 var account = await db.GetUserByUserId(userId);
@@ -140,9 +156,13 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = "Password is incorrect" });
 
                 if (!await twoFactor.VerifyAsync(userId, request.Code, request.RecoveryCode))
+                {
+                    securityLog.Log(SecurityEvent.TwoFactorFailed, http, account.Email);
                     return Results.BadRequest(new { error = "That code isn't valid" });
+                }
 
                 await twoFactor.DisableAsync(userId);
+                securityLog.Log(SecurityEvent.TwoFactorChanged, http, account.Email);
                 return Results.Ok(new { success = "Two-factor authentication turned off" });
             })
                 .WithTags("Two-factor authentication")
@@ -153,15 +173,23 @@ namespace Backend.Routes
 
             // New recovery codes (needs a code); the old ones stop working
             app.MapPost("/user/2fa/recovery-codes", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 TwoFactorCodeRequest? request,
-                TwoFactorService twoFactor) =>
+                TwoFactorService twoFactor,
+                DatabaseServices db,
+                SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
                 if (!await twoFactor.VerifyAsync(userId, request?.Code, null))
+                {
+                    securityLog.Log(SecurityEvent.TwoFactorFailed, http, (await db.GetUserByUserId(userId))?.Email);
                     return Results.BadRequest(new { error = "That code isn't valid" });
+                }
 
-                return Results.Ok(new RecoveryCodesResponse(await twoFactor.RegenerateRecoveryCodesAsync(userId)));
+                var recoveryCodes = await twoFactor.RegenerateRecoveryCodesAsync(userId);
+                securityLog.Log(SecurityEvent.TwoFactorChanged, http, (await db.GetUserByUserId(userId))?.Email);
+                return Results.Ok(new RecoveryCodesResponse(recoveryCodes));
             })
                 .WithTags("Two-factor authentication")
                 .WithSummary("Replace the recovery codes (needs a code from the authenticator app); the old ones stop working")

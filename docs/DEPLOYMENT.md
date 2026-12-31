@@ -485,6 +485,28 @@ To turn them on, add `SWAGGER_ENABLED=true` to `.env` and run `docker compose up
 set it to `false`) to turn them off again. They describe the API but don't bypass its
 authentication, so leaving them off in production is about not advertising the API surface.
 
+## 5b. Security log lines (Wazuh or another log collector)
+
+The API writes one warning line to stdout (`docker logs`) for each security event:
+
+```
+warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=jo@example.com ip=203.0.113.7
+```
+
+- Events: `login_failed`, `login_suspended`, `login_ok`, `2fa_failed`, `rate_limited`, `password_changed`,
+  `2fa_changed`, `share_denied`, `access_denied`. `user=unknown` means the typed account does not exist
+  (the typed text is never logged); `user=-` means nobody is signed in. Passwords, codes, share tokens,
+  session tokens and request bodies are never logged.
+- `user` holds only letters, digits and `@ . _ + -` (64 characters at most), so a visitor cannot forge
+  fields or extra lines.
+- Every message is one line: the console logger runs with `SingleLine` on and colours off
+  (`Logging:Console` in `appsettings.json`, also set in both compose files). Keep it that way.
+- `ip` is the `CF-Connecting-IP` header when it is a valid address, otherwise the connection's address.
+  `X-Forwarded-For` is never used. Trusting `CF-Connecting-IP` is only safe because the API port is
+  bound to `127.0.0.1` and reached only through the Cloudflare tunnel: do not publish the API port
+  to anything else, or anyone could write any address into the log.
+- Match on the `FV_SECURITY` prefix in the collector's decoder or rule.
+
 ## 6. Security headers
 
 **API** (every response, set in `Backend/Services/SecurityHeaders.cs`):
