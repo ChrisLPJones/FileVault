@@ -95,6 +95,8 @@ namespace Backend.Test
     }
 
     // The security log lines (FV_SECURITY ...) a log collector reads, through the real endpoints
+    // Runs alone (after the parallel tests): one test points the process-wide Console.Out at a string
+    [Collection(DeadlockCollection.Name)]
     public partial class SecurityLogTests : IntegrationTestBase
     {
         private static readonly Regex LineFormat = LineFormatPattern();
