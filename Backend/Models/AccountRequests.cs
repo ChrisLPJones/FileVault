@@ -7,6 +7,12 @@ namespace Backend.Models
         public string? Email { get; set; }
     }
 
+    // DELETE /user
+    public class DeleteAccountRequest
+    {
+        public string? Password { get; set; }
+    }
+
     public class PasswordChangeRequest
     {
         public string? CurrentPassword { get; set; }

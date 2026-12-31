@@ -264,7 +264,7 @@ namespace Backend.Test
         public async Task DisposeAsync()
         {
             foreach (var client in _usersToDelete)
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
 
             // Accounts that never logged in (or changed address since): remove them directly
             foreach (var email in _registeredEmails)

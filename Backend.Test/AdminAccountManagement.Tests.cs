@@ -92,7 +92,7 @@ namespace Backend.Test
             }
             finally
             {
-                await user.Client.DeleteAsync("/user");
+                await user.Client.CleanUpAccountAsync();
             }
         }
 
@@ -116,11 +116,11 @@ namespace Backend.Test
                 row.GetProperty("isAdmin").GetBoolean().Should().BeFalse();
                 row.GetProperty("isPermanent").GetBoolean().Should().BeFalse();
 
-                await created.DeleteAsync("/user");
+                await created.CleanUpAccountAsync();
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -138,7 +138,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -161,7 +161,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -179,7 +179,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -203,7 +203,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -224,7 +224,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -246,7 +246,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -281,7 +281,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -300,7 +300,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -319,7 +319,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -354,8 +354,8 @@ namespace Backend.Test
             }
             finally
             {
-                await first.Client.DeleteAsync("/user");
-                await second.Client.DeleteAsync("/user");
+                await first.Client.CleanUpAccountAsync();
+                await second.Client.CleanUpAccountAsync();
             }
         }
 
@@ -374,7 +374,7 @@ namespace Backend.Test
             {
                 await admin.Client.PutAsJsonAsync($"/admin/users/{target.UserId}/admin", new { isAdmin = false });
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -387,7 +387,7 @@ namespace Backend.Test
             var tmp = Path.Combine(StorageRoot, "tmp", user.UserId, "abc");
             Directory.CreateDirectory(tmp);
 
-            (await user.Client.DeleteAsync("/user")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await user.Client.DeleteAccountAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
 
             File.Exists(Path.Combine(StorageRoot, fileId)).Should().BeFalse();
             File.Exists(Path.Combine(StorageRoot, "avatars", user.UserId)).Should().BeFalse();
@@ -420,7 +420,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -444,7 +444,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -471,7 +471,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -497,7 +497,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -524,7 +524,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -551,7 +551,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -585,7 +585,7 @@ namespace Backend.Test
             finally
             {
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -600,7 +600,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -647,7 +647,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
     }

@@ -137,14 +137,15 @@ namespace Backend.Routes
                 ClaimsPrincipal user,
                 [FromBody] ZipDownloadRequest request,
                 FileServices fs,
+                ILoggerFactory loggers,
                 DatabaseServices db) =>
             {
                 http.Response.Headers["X-Content-Type-Options"] = "nosniff";
-                var zip = await fs.CreateZipAsync(request?.Ids, db, user.GetUserId());
+                var zip = await fs.PrepareZipAsync(request?.Ids, db, user.GetUserId());
                 if (!zip.Ok)
                     return Error(zip.Error);
 
-                return Results.File(zip.Value.Stream, "application/zip", zip.Value.FileName);
+                return ZipResults.Zip(http, fs, zip.Value, loggers.CreateLogger(nameof(FileRoutes)));
             })
                 .WithTags("Files")
                 .WithSummary("Download files and folders as one zip")
@@ -198,7 +199,8 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(413).RequireAuthorization();
+                .Produces<ErrorResponse>(413)
+                .Produces<ErrorResponse>(507).RequireAuthorization();
 
             // Moves a file or folder (and everything inside it) to the recycle bin
             app.MapDelete("/delete/{fileId}", async (

@@ -50,6 +50,15 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
             "or change your email address, you can ignore this email."));
     }
 
+    // Someone signed up with an address that already has an account. Sent instead of an error, and with
+    // nothing the person signing up typed; the only link is to the login page.
+    public void SendAlreadyRegisteredNotice(string email) =>
+        queue.Enqueue(new EmailMessage(email, "Someone tried to sign up with your email address",
+            "Someone tried to create a FileVault account with this email address. You already have an account.\n\n" +
+            "If it was you, sign in, or use \"Forgot password\" if you don't remember the password:\n\n" +
+            $"{FrontendUrl}/login\n\n" +
+            "If it wasn't you, you can ignore this email; nothing has changed."));
+
     // Email the user a link to choose a new password
     public async Task SendPasswordResetAsync(UserModel user, DatabaseServices db)
     {
@@ -112,20 +121,20 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
             "You now sign in with the new address.\n\n" +
             "If this wasn't you, contact your FileVault administrator."));
 
-    // Tell a user their account will be removed for inactivity (hosted mode). The address is only
-    // emailed if it was confirmed; the caller checks.
-    public void SendInactivityWarning(string email, string firstName, DateTime removalDueAt, int inactiveDays, string? contactEmail)
+    // Tells a user their account will be removed for inactivity (hosted mode). Not queued: the caller
+    // sends it and has to know whether that worked. The address is only emailed if it was confirmed.
+    public EmailMessage InactivityWarning(string email, string firstName, DateTime removalDueAt, int inactiveDays, string? contactEmail)
     {
         var date = removalDueAt.ToString("d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
         var contact = string.IsNullOrWhiteSpace(contactEmail) ? "" : $"To ask for a permanent account, email {contactEmail}.\n\n";
-        queue.Enqueue(new EmailMessage(email, "Your FileVault account will be removed soon",
+        return new EmailMessage(email, "Your FileVault account will be removed soon",
             $"Hi {firstName},\n\n" +
             "You haven't used your FileVault account for a while. FileVault is a free service with limited hosting, " +
             $"so accounts that aren't used for {inactiveDays} days are removed along with their files.\n\n" +
             $"Your account will be removed on or after {date} (UTC).\n\n" +
             "To keep it, sign in to FileVault before then.\n\n" +
             contact +
-            $"{FrontendUrl}/login"));
+            $"{FrontendUrl}/login");
     }
 
     // The stored form of a token from a link, or null if it isn't shaped like one

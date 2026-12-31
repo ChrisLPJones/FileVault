@@ -50,6 +50,10 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
             var entry = Guid.TryParse(id, out _) ? await db.GetTrashEntryAsync(id, userId) : null;
             if (entry == null)
                 return HttpReturnResult.NotFound("Item not found in the recycle bin.");
+            var folder = entry.ParentId == null ? null : await db.GetFolderById(entry.ParentId, userId);
+            var height = entry.IsDirectory ? await db.GetTreeHeightAsync(entry.Guid, userId) : 1;
+            if (FileServices.DepthError(folder?.Path ?? "", height) is { } depthError)
+                return depthError;
             entries.Add(entry);
         }
 

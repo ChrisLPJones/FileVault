@@ -72,6 +72,17 @@ public partial class DatabaseServices
         return warned;
     }
 
+    // The warning email couldn't be sent: forget the mark, so it is sent (and the account kept) next run
+    public async Task ClearInactivityWarningAsync(string userId)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var command = new SqlCommand("UPDATE Users SET InactivityWarnedAt = NULL WHERE Id = @UserId", connection);
+        command.Parameters.AddWithValue("@UserId", userId);
+        await command.ExecuteNonQueryAsync();
+    }
+
     // Phase two's candidates: up to maxCount accounts inactive for InactiveDays and warned at
     // least WarningDays ago. Each is checked again when it is deleted.
     public async Task<List<string>> GetAccountsDueForRemovalAsync(HostedOptions hosted, int maxCount,

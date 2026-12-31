@@ -168,6 +168,9 @@ namespace Backend.Routes
                 HttpContext http,
                 string token,
                 ShareService shares,
+                FileServices fs,
+                ShareZipLimiter zipLimiter,
+                ILoggerFactory loggers,
                 DatabaseServices db,
                 SecurityEventLog securityLog) =>
             {
@@ -185,11 +188,31 @@ namespace Backend.Routes
                     return Error(ShareService.PasswordRejected);
                 }
 
+                var (share, item) = resolved.Value;
+                if (item.IsDirectory)
+                {
+                    // Zipping is work a visitor can make the server do, so only a few at once per address
+                    var slot = zipLimiter.TryEnter(ClientIpKey.From(http.Connection.RemoteIpAddress));
+                    if (slot == null)
+                    {
+                        securityLog.Log(SecurityEvent.RateLimited, http, null);
+                        return Results.Json(new { error = "Too many downloads at once. Please wait for one to finish." }, statusCode: 429);
+                    }
+                    http.Response.RegisterForDispose(slot); // however the request ends
+
+                    var zip = await fs.PrepareZipAsync([item.Guid], db, share.UserId);
+                    if (!zip.Ok)
+                        return Error(zip.Error);
+
+                    await db.IncrementShareDownloadsAsync(share.Id);
+                    return ZipResults.Zip(http, fs, zip.Value, loggers.CreateLogger(nameof(ShareRoutes)));
+                }
+
                 var download = await shares.OpenDownloadAsync(resolved.Value, db);
                 if (!download.Ok)
                     return Error(download.Error);
 
-                await db.IncrementShareDownloadsAsync(resolved.Value.Share.Id);
+                await db.IncrementShareDownloadsAsync(share.Id);
                 return Results.File(download.Value.Stream, download.Value.ContentType, download.Value.FileName);
             })
                 .WithTags("Shares")

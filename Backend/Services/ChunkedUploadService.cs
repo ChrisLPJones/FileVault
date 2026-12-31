@@ -64,8 +64,14 @@ public class ChunkedUploadService(
             return new HttpReturnResult(false, "MimeType is too long");
 
         var parentId = string.IsNullOrEmpty(request.ParentId) ? null : request.ParentId;
-        if (parentId != null && await db.GetFolderById(parentId, userId) == null)
-            return new HttpReturnResult(false, "Parent folder not found");
+        if (parentId != null)
+        {
+            var parent = await db.GetFolderById(parentId, userId);
+            if (parent == null)
+                return new HttpReturnResult(false, "Parent folder not found");
+            if (FileServices.DepthError(parent.Path, 1) is { } depthError)
+                return depthError;
+        }
 
         // Uploads in progress count towards the quota, so several at once can't overfill it
         var (pendingBytes, pendingCount) = await db.GetPendingUploadsAsync(userId);
@@ -199,6 +205,8 @@ public class ChunkedUploadService(
         var guid = Guid.NewGuid().ToString();
         var storedPath = Path.GetFullPath(Path.Combine(_storageRoot, guid));
         var (dataKey, wrappedKey) = encryption.CreateDataKey(guid);
+        var added = false;
+        string name;
         try
         {
             // The quota and the folder may have changed since the upload started
@@ -232,8 +240,15 @@ public class ChunkedUploadService(
                 folderPath = folder.Path;
             }
 
+            // The folder may have been moved deeper since the upload started
+            if (FileServices.DepthError(folderPath, 1) is { } tooDeep)
+            {
+                await db.ReleaseUploadAsync(upload.Id);
+                return tooDeep;
+            }
+
             // A name already in the folder gets a number, like the normal upload
-            var name = FileServices.GetUniqueName(upload.FileName, false, await db.GetNamesInFolderAsync(upload.ParentId, userId));
+            name = FileServices.GetUniqueName(upload.FileName, false, await db.GetNamesInFolderAsync(upload.ParentId, userId));
 
             long size;
             await using (var input = new ChunkReadStream(this, upload))
@@ -245,13 +260,9 @@ public class ChunkedUploadService(
 
             await db.AddFile(name, 0, $"{folderPath}/{name}", guid, userId, size, upload.ParentId ?? "",
                 upload.MimeType ?? "application/octet-stream", wrappedKey);
-
-            await db.DeleteUploadAsync(upload.Id);
-            DeleteDirectory(UploadDir(userId, upload.Id));
-
-            return ServiceResult<CompletedUpload>.Success(new CompletedUpload($"File Uploaded: {name}", guid, name));
+            added = true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!added)
         {
             if (File.Exists(storedPath))
                 File.Delete(storedPath);
@@ -264,6 +275,20 @@ public class ChunkedUploadService(
         {
             CryptographicOperations.ZeroMemory(dataKey);
         }
+
+        // The file is in the user's files now, so a failure to tidy up is only logged: the stored file
+        // stays, the claim isn't released (no second copy), and the 24 h cleanup removes what's left
+        try
+        {
+            await db.DeleteUploadAsync(upload.Id);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not remove completed upload {UploadId}; the cleanup will", upload.Id);
+        }
+        DeleteDirectory(UploadDir(userId, upload.Id));
+
+        return ServiceResult<CompletedUpload>.Success(new CompletedUpload($"File Uploaded: {name}", guid, name));
     }
 
 

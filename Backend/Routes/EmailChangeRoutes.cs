@@ -41,6 +41,7 @@ namespace Backend.Routes
             // Starts a change: emails a confirmation link to the new address (and, if the current
             // address is confirmed, a notice with a cancel link to it). Nothing else changes yet.
             app.MapPost("/user/email/change", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 ChangeEmailRequest request,
                 DatabaseServices db,
@@ -58,9 +59,8 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = validationError ?? "Invalid JSON" });
 
                 // Re-authenticate: a stolen access token or an unattended session must not be enough to move the account
-                if (string.IsNullOrEmpty(request?.CurrentPassword) ||
-                    !BCrypt.Net.BCrypt.Verify(request.CurrentPassword, account.Password))
-                    return Results.BadRequest(new { error = "Current password is incorrect" });
+                if (Throttling.CheckCurrentPassword(http, userId, account, request?.CurrentPassword, "Current password is incorrect") is { } refused)
+                    return refused;
 
                 if (string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase))
                     return Results.BadRequest(new { error = "That's already your email address" });

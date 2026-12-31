@@ -162,19 +162,11 @@ public partial class ShareService(FileServices fs, SecretProtector secrets)
 
 
 
-    // A shared file as-is, or a shared folder as a zip. Files are always sent as a download
+    // A shared file as-is (a shared folder is sent as a zip, see PrepareZipAsync). Files are always sent as a download
     // (octet-stream), never as something the browser might display on the API's origin.
     public async Task<ServiceResult<SharedDownload>> OpenDownloadAsync(ResolvedShare resolved, DatabaseServices db)
     {
         var (share, item) = resolved;
-
-        if (item.IsDirectory)
-        {
-            var zip = await fs.CreateZipAsync([item.Guid], db, share.UserId);
-            return zip.Ok
-                ? ServiceResult<SharedDownload>.Success(new SharedDownload(zip.Value.Stream, zip.Value.FileName, "application/zip"))
-                : zip.Error;
-        }
 
         var download = await fs.GetDownloadAsync(item.Guid, db, share.UserId);
         return download.Ok

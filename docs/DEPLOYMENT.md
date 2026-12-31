@@ -102,7 +102,8 @@ services:
 ```
 
 (The settings behind it are `ForwardedHeaders__Enabled` and `Jwt__SecureRefreshCookie`. To trust
-only specific proxy addresses, set `ForwardedHeaders__KnownProxies__0=10.0.0.5` and so on.)
+only specific proxy addresses, set `ForwardedHeaders__KnownProxies__0=10.0.0.5` and so on. With no
+address listed, the headers are accepted from **any** sender.)
 
 ### Caddy
 
@@ -154,6 +155,7 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;     # a zip download that fails part way is then seen as failed
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -196,6 +198,23 @@ Other API settings can be passed as environment variables on the `api` service u
 `Section__Key` names, for example `Storage__DefaultQuotaBytes`, `Storage__MaxUploadBytes`,
 `RateLimiting__auth__PermitLimit` or `TwoFactor__Issuer` (the name shown in authenticator apps).
 See `Backend/appsettings.json` for the full list and defaults.
+
+**Limits.** Settings are in `appsettings.json`, or on the `api` service as `Section__Key` environment
+variables. A rate limit of 0 does not turn it off: the API refuses to start. All counts are held in
+memory, so a restart clears them.
+
+| Limit | Default | Settings (`RateLimiting:<name>:PermitLimit` / `:WindowSeconds`) |
+|---|---|---|
+| Wrong passwords for one email address at sign-in, whether or not it has an account. Not applied to the address the account last signed in from | 50 per hour | `signin-failures` |
+| Wrong two-factor codes at sign-in for one account, with the same exception | 20 per hour | `2fa-failures` |
+| Wrong password (or authenticator code) while signed in, per account: change password or email, two-factor settings, delete account. Passwords and codes are counted separately | 10 per 15 minutes | `confirm-failures` |
+| Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up"). Extra ones are silently not sent | 5 per hour | `address-email` |
+| Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
+| Folder nesting | 90 levels | not configurable |
+
+The exception for the last sign-in address relies on the API seeing real client addresses
+(`BEHIND_HTTPS_PROXY=true`, section 1). If every visitor appears to come from the proxy's address,
+the exception applies to everyone and the two sign-in limits have no effect.
 
 **Database login.** The API does not connect as `sa`. On every `docker compose up` the `db-init`
 container, which does have the `sa` password, runs `init.sql` and then `Backend/Docker/db/app-login.sql`,
@@ -494,7 +513,8 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
 ```
 
 - Events: `login_failed`, `login_suspended`, `login_ok`, `2fa_failed`, `rate_limited`, `password_changed`,
-  `2fa_changed`, `share_denied`, `access_denied`. `user=unknown` means the typed account does not exist
+  `2fa_changed`, `share_denied`, `access_denied`, `password_check_failed` (a wrong current password
+  from a signed-in session, e.g. when changing the password or deleting the account). `user=unknown` means the typed account does not exist
   (the typed text is never logged); `user=-` means nobody is signed in. Passwords, codes, share tokens,
   session tokens and request bodies are never logged.
 - `user` holds only letters, digits and `@ . _ + -` (64 characters at most), so a visitor cannot forge
@@ -688,6 +708,7 @@ In hosted mode:
   Staying signed in and using the app counts as use. Administrator, permanent and suspended
   accounts are never removed (mark an account permanent on the Admin page).
 - 7 days before the removal a warning email is sent, only to an address that was confirmed.
+  If the warning can't be sent, it is tried again at the next run and the account is not removed.
   A user who signs in again before then
   keeps the account. Unsuspending an account, or removing its permanent mark,
   restarts its clock.
@@ -721,6 +742,7 @@ The job runs with the hourly storage cleanup. These settings go in `appsettings.
 | `Hosted:InactiveDays` | 30 | Days without sign-in or use before removal |
 | `Hosted:WarningDays` | 7 | Days of warning before removal (kept below `InactiveDays`) |
 | `Hosted:MaxRemovalsPerRun` | 50 | Most accounts warned, and most removed, per run |
+| `Hosted:WarningSendTimeoutSeconds` | 30 | How long to wait for the mail server to take one warning email |
 | `Hosted:MaxRemovalsPerDay` | 200 | Most accounts removed in any 24 hours (a safety brake; counted per API process) |
 | `Hosted:DefaultQuotaBytes` | unset | Default quota for accounts that are not permanent or administrators. Unset (or 0) means the same as `Storage:DefaultQuotaBytes` (1 GB). Permanent accounts and administrators always use `Storage:DefaultQuotaBytes`; a quota set on a user always wins |
 | `RateLimiting:signup:PermitLimit`, `RateLimiting:signup:WindowSeconds` | 5, 3600 | Sign-ups per IP address per window (5 per hour). Self-hosted installs keep using the login limit (`RateLimiting:auth:*`, 10 per minute) for sign-ups. Must be above 0: `0` does not turn the limit off, the API refuses to start |

@@ -67,7 +67,7 @@ namespace Backend.Test
         {
             foreach (var target in targets)
                 await admin.Client.DeleteAsync($"/admin/users/{target.UserId}");
-            await admin.Client.DeleteAsync("/user");
+            await admin.Client.CleanUpAccountAsync();
         }
 
         [Fact]
@@ -82,8 +82,8 @@ namespace Backend.Test
             }
             finally
             {
-                await user.Client.DeleteAsync("/user");
-                await other.Client.DeleteAsync("/user");
+                await user.Client.CleanUpAccountAsync();
+                await other.Client.CleanUpAccountAsync();
             }
         }
 
@@ -102,7 +102,7 @@ namespace Backend.Test
             }
             finally
             {
-                await admin.Client.DeleteAsync("/user");
+                await admin.Client.CleanUpAccountAsync();
             }
         }
 
@@ -216,7 +216,7 @@ namespace Backend.Test
             {
                 await TestDatabase.ExecuteAsync(_factory, "UPDATE Users SET SuspendedAt = NULL WHERE Id = @Id", ("@Id", target.UserId));
                 var client = await TestAccounts.LoginAsync(_factory.CreateClient(), target.Email);
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 

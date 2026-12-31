@@ -124,22 +124,22 @@ namespace Backend.Test
             var admin = await NewAccountAsync("only");
             var other = await NewAccountAsync("other");
 
-            var refused = await admin.Client.DeleteAsync("/user");
+            var refused = await admin.Client.DeleteAccountAsync();
             refused.StatusCode.Should().Be(HttpStatusCode.Conflict);
             (await ErrorAsync(refused)).Should().Be("There must always be at least one administrator");
             (await _db.ScalarAsync<int>("SELECT COUNT(*) FROM Users WHERE Email = @Email", ("@Email", admin.Email))).Should().Be(1);
 
             // A non-admin can still delete theirs
-            (await other.Client.DeleteAsync("/user")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await other.Client.DeleteAccountAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
 
             // With a second admin, the first may go
             var second = await NewAccountAsync("second");
             (await SetAdminAsync(admin.Client, second.UserId, true)).StatusCode.Should().Be(HttpStatusCode.OK);
-            (await admin.Client.DeleteAsync("/user")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await admin.Client.DeleteAccountAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
             (await _db.AdminCountAsync()).Should().Be(1);
 
             // ... and now the second is the last one
-            (await second.Client.DeleteAsync("/user")).StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await second.Client.DeleteAccountAsync()).StatusCode.Should().Be(HttpStatusCode.Conflict);
         }
 
         [Fact]
@@ -174,8 +174,8 @@ namespace Backend.Test
 
             // Both delete their own accounts at the same moment: whichever goes second is the last admin and is refused
             var responses = await Task.WhenAll(
-                a.Client.DeleteAsync("/user"),
-                b.Client.DeleteAsync("/user"));
+                a.Client.DeleteAccountAsync(),
+                b.Client.DeleteAccountAsync());
 
             responses.Select(r => r.StatusCode).Should().BeEquivalentTo([HttpStatusCode.OK, HttpStatusCode.Conflict]);
             (await _db.AdminCountAsync()).Should().Be(1);

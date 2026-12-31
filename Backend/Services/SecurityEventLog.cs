@@ -17,6 +17,7 @@ namespace Backend.Services
         TwoFactorChanged,
         ShareDenied,
         AccessDenied,
+        PasswordCheckFailed,
     }
 
     // One warning line per security event, for a log collector (Wazuh) to match:
@@ -39,6 +40,7 @@ namespace Backend.Services
             SecurityEvent.TwoFactorChanged => "2fa_changed",
             SecurityEvent.ShareDenied => "share_denied",
             SecurityEvent.AccessDenied => "access_denied",
+            SecurityEvent.PasswordCheckFailed => "password_check_failed",
             _ => "unknown_event",
         };
 

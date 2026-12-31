@@ -87,7 +87,7 @@ namespace Backend.Test
             // Only endpoints that require login are marked as needing the token
             bool NeedsToken(string path, string method) =>
                 paths.GetProperty(path).GetProperty(method).TryGetProperty("security", out var security)
-                && security.GetArrayLength() > 0;
+                && security.EnumerateArray().Any(requirement => requirement.TryGetProperty("Bearer", out _));
             NeedsToken("/files", "get").Should().BeTrue();
             NeedsToken("/user/login", "post").Should().BeFalse();
             NeedsToken("/ping", "get").Should().BeFalse();

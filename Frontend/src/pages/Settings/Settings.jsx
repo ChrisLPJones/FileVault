@@ -66,6 +66,7 @@ function Settings() {
     const [savingPassword, setSavingPassword] = useState(false);
 
     const [deleteConfirm, setDeleteConfirm] = useState("");
+    const [deletePassword, setDeletePassword] = useState("");
     const [deleteStatus, setDeleteStatus] = useState(null);
     const [deleting, setDeleting] = useState(false);
 
@@ -163,12 +164,12 @@ function Settings() {
 
     const handleDelete = async (event) => {
         event.preventDefault();
-        if (deleteConfirm !== DELETE_CONFIRMATION) return;
+        if (deleteConfirm !== DELETE_CONFIRMATION || !deletePassword) return;
 
         setDeleteStatus(null);
         setDeleting(true);
         try {
-            await deleteAccountAPI();
+            await deleteAccountAPI(deletePassword);
             navigate("/login", { replace: true });
         } catch (err) {
             setDeleteStatus({ type: "danger", message: getErrorMessage(err, "Could not delete account") });
@@ -401,10 +402,20 @@ function Settings() {
                             onChange={(e) => setDeleteConfirm(e.target.value)}
                         />
                     </div>
+                    <div className="form-group">
+                        <label htmlFor="delete-password">Current password</label>
+                        <input
+                            id="delete-password"
+                            type="password"
+                            autoComplete="current-password"
+                            value={deletePassword}
+                            onChange={(e) => setDeletePassword(e.target.value)}
+                        />
+                    </div>
                     <button
                         type="submit"
                         className="settings-button danger"
-                        disabled={deleting || deleteConfirm !== DELETE_CONFIRMATION}
+                        disabled={deleting || deleteConfirm !== DELETE_CONFIRMATION || !deletePassword}
                     >
                         {deleting ? "Deleting…" : "Delete my account"}
                     </button>

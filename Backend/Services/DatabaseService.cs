@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 namespace Backend.Services;
 
-public enum RegisterResult { Created, SignupsPaused }
+public enum RegisterResult { Created, SignupsPaused, EmailTaken }
 
 public partial class DatabaseServices
 {
@@ -238,6 +238,30 @@ public partial class DatabaseServices
 
 
 
+    // How many levels an item and everything below it take up (a file or empty folder is 1). Counts
+    // items in the recycle bin too: a move or restore rewrites their paths with the rest.
+    public Task<int> GetTreeHeightAsync(string guid, string userId) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            await using var command = new SqlCommand(@"
+                WITH Tree AS (
+                    SELECT GUID, 1 AS Depth FROM Files WHERE GUID = @GUID AND UserId = @UserId
+                    UNION ALL
+                    SELECT f.GUID, t.Depth + 1 FROM Files f
+                    INNER JOIN Tree t ON f.ParentId = t.GUID
+                    WHERE f.UserId = @UserId
+                )
+                SELECT ISNULL(MAX(Depth), 1) FROM Tree OPTION (MAXRECURSION 0);", connection);
+            command.Parameters.AddWithValue("@GUID", guid);
+            command.Parameters.AddWithValue("@UserId", userId);
+            return Convert.ToInt32(await command.ExecuteScalarAsync());
+        });
+
+
+
     // Get the names already used in a folder (null parentId = root), optionally ignoring one item
     public Task<HashSet<string>> GetNamesInFolderAsync(string? parentId, string userId, string? excludeGuid = null) =>
         RetryOnDeadlockAsync(() => GetNamesInFolderOnceAsync(parentId, userId, excludeGuid));
@@ -449,7 +473,7 @@ public partial class DatabaseServices
 
 
 
-    // Insert a new user (the caller has already checked the email is free). The first account on a
+    // Insert a new user, or report that the email is taken. The first account on a
     // new install (no rows in Users) becomes an administrator, unless INITIAL_ADMIN_EMAIL is set:
     // then nobody is admin at registration (that email is promoted when it is confirmed). The
     // check and the insert share one transaction under the admin-membership lock, so two
@@ -485,6 +509,14 @@ public partial class DatabaseServices
             }
         }
 
+        var email = user.Email.Trim().ToLowerInvariant();
+        await using (var exists = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Email = @Email", connection, transaction))
+        {
+            exists.Parameters.AddWithValue("@Email", email);
+            if (Convert.ToInt32(await exists.ExecuteScalarAsync()) > 0)
+                return RegisterResult.EmailTaken;
+        }
+
         const string query = @"
             INSERT INTO Users (FirstName, LastName, Email, PasswordHash, IsAdmin, IsPermanent)
             SELECT @FirstName, @LastName, @Email, @PasswordHash,
@@ -494,11 +526,18 @@ public partial class DatabaseServices
 
         command.Parameters.AddWithValue("@FirstName", user.FirstName.Trim());
         command.Parameters.AddWithValue("@LastName", user.LastName.Trim());
-        command.Parameters.AddWithValue("@Email", user.Email.Trim().ToLowerInvariant());
+        command.Parameters.AddWithValue("@Email", email);
         command.Parameters.AddWithValue("@PasswordHash", user.Password);
         command.Parameters.AddWithValue("@FirstAccountIsAdmin", InitialAdminEmail == null);
 
-        await command.ExecuteNonQueryAsync();
+        try
+        {
+            await command.ExecuteNonQueryAsync();
+        }
+        catch (SqlException ex) when (ex.Number is DuplicateKeyErrorNumber or DuplicateIndexErrorNumber)
+        {
+            return RegisterResult.EmailTaken;
+        }
         await transaction.CommitAsync();
         return RegisterResult.Created;
     }

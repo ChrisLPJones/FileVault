@@ -164,11 +164,13 @@ namespace Backend.Test
             var api = Api();
             await RegisterAsync(api, Owner, SquatterPassword);
 
-            // The squatter can't log in (unconfirmed), and the real owner can't register the address...
+            // The squatter can't log in (unconfirmed), and the real owner's sign-up changes nothing (it answers
+            // like any other, so it doesn't reveal the account)...
             (await LoginAsync(api, Owner, SquatterPassword)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
             var register = await api.CreateClient().PostAsJsonAsync("/user/register",
                 new UserModel { FirstName = "Real", LastName = "Owner", Email = Owner, Password = OwnerPassword });
-            register.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            register.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await LoginAsync(api, Owner, OwnerPassword)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
             // ...but Forgot password reaches their mailbox, sets their password and confirms the address
             await ResetPasswordAsync(api, Owner, OwnerPassword);

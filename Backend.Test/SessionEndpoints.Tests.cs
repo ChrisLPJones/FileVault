@@ -304,9 +304,7 @@ namespace Backend.Test
         {
             foreach (var (client, token) in _usersToDelete)
             {
-                var request = new HttpRequestMessage(HttpMethod.Delete, "/user");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                await client.SendAsync(request);
+                await client.CleanUpAccountAsync(Password, token);
             }
 
             foreach (var factory in _factories)

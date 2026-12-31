@@ -5,7 +5,7 @@ namespace Backend.Services;
 // "hosted" stops the API starting. Inactive-account removal and the first-login notice only exist
 // in hosted mode.
 public sealed record HostedOptions(bool IsHosted, int InactiveDays, int WarningDays, int MaxRemovalsPerRun, string? ContactEmail, int MaxRemovalsPerDay = 200,
-    long? DefaultQuotaBytes = null, int MaxSignupsPerHour = 0, int MaxSignupsPerDay = 0)
+    long? DefaultQuotaBytes = null, int MaxSignupsPerHour = 0, int MaxSignupsPerDay = 0, int WarningSendTimeoutSeconds = 30)
 {
     public const string SelfHostedName = "self-hosted";
     public const string HostedName = "hosted";
@@ -39,7 +39,8 @@ public sealed record HostedOptions(bool IsHosted, int InactiveDays, int WarningD
             Math.Max(1, config.GetValue("Hosted:MaxRemovalsPerDay", 200)),
             hostedQuota is > 0 ? hostedQuota : null,
             Math.Max(0, config.GetValue("Hosted:MaxSignupsPerHour", 0)),
-            Math.Max(0, config.GetValue("Hosted:MaxSignupsPerDay", 0)));
+            Math.Max(0, config.GetValue("Hosted:MaxSignupsPerDay", 0)),
+            Math.Max(1, config.GetValue("Hosted:WarningSendTimeoutSeconds", 30)));
     }
 
     // The default quota for an account with no override of its own: the permanent/admin tier is

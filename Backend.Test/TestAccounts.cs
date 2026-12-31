@@ -3,6 +3,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Backend.Services;
 using System.IdentityModel.Tokens.Jwt;
@@ -13,8 +14,42 @@ using System.Text.Json;
 
 namespace Backend.Test
 {
+    // DELETE /user needs the account's password
+    public static class AccountCleanup
+    {
+        // The request itself, for tests that look at the answer
+        public static Task<HttpResponseMessage> DeleteAccountAsync(this HttpClient client,
+            string password = TestAccounts.Password, string? token = null)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Delete, "/user") { Content = JsonContent.Create(new { password }) };
+            if (token != null)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return client.SendAsync(request);
+        }
+
+        // Remove a test account afterwards. If the API won't (the test changed its password, say), it
+        // is deleted straight from the shared test database, so accounts don't pile up there.
+        public static async Task CleanUpAccountAsync(this HttpClient client,
+            string password = TestAccounts.Password, string? token = null)
+        {
+            using var response = await client.DeleteAccountAsync(password, token);
+            token ??= client.DefaultRequestHeaders.Authorization?.Parameter;
+            if (response.IsSuccessStatusCode || token == null)
+                return;
+
+            var userId = new JwtSecurityTokenHandler().ReadJwtToken(token).Subject;
+            TestDatabaseGuard.AssertTestDatabase(TestEnvironment.ConnectionString);
+            await using var connection = new SqlConnection(TestEnvironment.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new SqlCommand(
+                "DELETE FROM Files WHERE UserId = @Id; DELETE FROM Users WHERE Id = @Id;", connection);
+            command.Parameters.AddWithValue("@Id", userId);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
     // Helpers for tests that need a throwaway account with some files. Delete the account
-    // (DELETE /user) when the test is done.
+    // (CleanUpAccountAsync) when the test is done.
     public static class TestAccounts
     {
         public const string Password = "TestPassw0rd";

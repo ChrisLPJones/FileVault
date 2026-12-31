@@ -108,7 +108,7 @@ function Login() {
 
                 {showRegistered && (
                     <div className="auth-alert auth-alert-top success" role="status">
-                        Account created. We've emailed you a link to confirm your address: open it, then log in.
+                        Check your email to finish signing up: if your account is new, open the link we sent, then log in.
                     </div>
                 )}
 

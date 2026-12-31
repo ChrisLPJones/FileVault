@@ -7,11 +7,12 @@ namespace Backend.Services;
 // Two phases per run:
 //  1. Warn: accounts inactive for InactiveDays - WarningDays are marked warned in one statement
 //     and, if email is set up, a confirmed address is emailed. An address that was never confirmed
-//     is not mailed (it could be anyone's).
+//     is not mailed (it could be anyone's). The email is sent there and then; if that fails the
+//     mark is cleared, so the account is warned again next run and never removed unwarned.
 //  2. Remove: accounts inactive for InactiveDays that were warned at least WarningDays ago, so
 //     everyone gets at least WarningDays of notice, even on the day hosted mode is first turned on.
 //     Each is checked again inside the delete transaction, so someone who signed in meanwhile is
-//     kept. Removal does not depend on the email being delivered.
+//     kept. An account with a confirmed address is only removed once the mail server took its warning.
 // Each phase handles at most Hosted:MaxRemovalsPerRun accounts per run.
 // Counts removals in the last 24 hours (in memory, per process) for Hosted:MaxRemovalsPerDay
 public class RemovalTracker
@@ -42,6 +43,7 @@ public class InactiveAccountService(
     RemovalTracker tracker,
     AccountDeletionService deletion,
     AccountEmailService emails,
+    IEmailSender sender,
     HostedOptions hosted,
     ILogger<InactiveAccountService> logger)
 {
@@ -55,12 +57,37 @@ public class InactiveAccountService(
             return new RunResult(0, 0);
 
         var warnings = await db.ClaimInactivityWarningsAsync(hosted, hosted.MaxRemovalsPerRun, onlyUsers);
-        foreach (var warning in warnings.Where(w => w.EmailVerified))
-        {
-            var due = DatabaseServices.RemovalDueAt(hosted, false, false, false, warning.LastActiveAt, warning.WarnedAt);
-            emails.SendInactivityWarning(warning.Email, warning.FirstName, due ?? warning.WarnedAt.AddDays(hosted.WarningDays),
-                hosted.InactiveDays, hosted.ContactEmail);
-        }
+        // Several at once, each with its own time limit, so a slow or refused address holds up no other
+        var failed = 0;
+        await Parallel.ForEachAsync(warnings.Where(w => w.EmailVerified), new ParallelOptions { MaxDegreeOfParallelism = 5 },
+            async (warning, _) =>
+            {
+                var due = DatabaseServices.RemovalDueAt(hosted, false, false, false, warning.LastActiveAt, warning.WarnedAt);
+                var message = emails.InactivityWarning(warning.Email, warning.FirstName,
+                    due ?? warning.WarnedAt.AddDays(hosted.WarningDays), hosted.InactiveDays, hosted.ContactEmail);
+                try
+                {
+                    var timeout = TimeSpan.FromSeconds(hosted.WarningSendTimeoutSeconds);
+                    using var cancel = new CancellationTokenSource(timeout);
+                    await sender.SendAsync(message, cancel.Token).WaitAsync(timeout);
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.Increment(ref failed);
+                    // Only the kind of error: mail errors often quote the address
+                    logger.LogWarning("Sending the inactivity warning to account {UserId} failed ({Error}); it will be tried again",
+                        warning.UserId, ex.GetType().Name);
+                    try
+                    {
+                        await db.ClearInactivityWarningAsync(warning.UserId);
+                    }
+                    catch (Exception clearError)
+                    {
+                        // Must not stop the warnings to the other accounts
+                        logger.LogError(clearError, "Could not clear the inactivity warning mark of account {UserId}: it was not told by email", warning.UserId);
+                    }
+                }
+            });
 
         if (warnings.Count >= hosted.MaxRemovalsPerRun)
             logger.LogWarning("{Count} accounts were warned in one run (the per-run limit): check that this many inactive accounts is expected",
@@ -72,7 +99,7 @@ public class InactiveAccountService(
         {
             logger.LogWarning("Daily limit of {Max} inactive-account removals reached; no more accounts will be removed today",
                 hosted.MaxRemovalsPerDay);
-            return new RunResult(warnings.Count, 0);
+            return new RunResult(warnings.Count - failed, 0);
         }
 
         foreach (var userId in await db.GetAccountsDueForRemovalAsync(hosted, Math.Min(hosted.MaxRemovalsPerRun, remainingToday), onlyUsers))
@@ -95,6 +122,6 @@ public class InactiveAccountService(
             }
         }
 
-        return new RunResult(warnings.Count, removed);
+        return new RunResult(warnings.Count - failed, removed);
     }
 }

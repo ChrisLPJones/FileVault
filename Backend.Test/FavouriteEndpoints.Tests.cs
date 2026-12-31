@@ -33,7 +33,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -62,7 +62,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -87,7 +87,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -124,8 +124,8 @@ namespace Backend.Test
             }
             finally
             {
-                await owner.Client.DeleteAsync("/user");
-                await other.Client.DeleteAsync("/user");
+                await owner.Client.CleanUpAccountAsync();
+                await other.Client.CleanUpAccountAsync();
             }
         }
 
@@ -144,7 +144,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -169,7 +169,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 

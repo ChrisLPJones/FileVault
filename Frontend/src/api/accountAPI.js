@@ -28,8 +28,8 @@ export const changePasswordAPI = async (currentPassword, newPassword) => {
     return response.data;
 };
 
-export const deleteAccountAPI = async () => {
-    await api.delete("/user");
+export const deleteAccountAPI = async (password) => {
+    await api.delete("/user", { data: { password } });
     endSession();
 };
 

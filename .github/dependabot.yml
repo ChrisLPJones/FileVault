@@ -16,6 +16,8 @@ updates:
       # Stay on the long-term support release of .NET (10): these follow its major version
       - dependency-name: "Microsoft.AspNetCore.*"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Bcl.Cryptography"
+        update-types: ["version-update:semver-major"]
     groups:
       nuget-minor-and-patch:
         update-types: ["minor", "patch"]

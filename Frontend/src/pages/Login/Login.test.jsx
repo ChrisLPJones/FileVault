@@ -189,7 +189,7 @@ describe("Login form", () => {
 
     it("confirms a new account until the first attempt", async () => {
         renderLogin({ registrationSuccess: true });
-        expect(screen.getByRole("status")).toHaveTextContent("Account created");
+        expect(screen.getByRole("status")).toHaveTextContent("Check your email to finish signing up");
 
         await submit();
         expect(screen.queryByRole("status")).toBeNull();

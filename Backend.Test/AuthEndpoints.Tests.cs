@@ -566,7 +566,7 @@ namespace Backend.Test
             await RegisterAsync(client, email);
             var (token, cookie, _) = await LoginAsync(client, email);
 
-            var delete = await client.SendAsync(Authed(HttpMethod.Delete, "/user", token));
+            var delete = await client.SendAsync(Authed(HttpMethod.Delete, "/user", token, new { password = Password }));
             delete.StatusCode.Should().Be(HttpStatusCode.OK);
             delete.Headers.GetValues("Set-Cookie").Should().Contain(c => c.StartsWith("fv_refresh=;"));
 
@@ -652,9 +652,7 @@ namespace Backend.Test
         {
             foreach (var (client, token) in _usersToDelete)
             {
-                var request = new HttpRequestMessage(HttpMethod.Delete, "/user");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                await client.SendAsync(request);
+                await client.CleanUpAccountAsync(Password, token);
             }
 
             foreach (var factory in _extraFactories)

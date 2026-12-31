@@ -19,7 +19,7 @@
 - Works on phones and tablets: the folder tree becomes a drawer and the details pane a bottom sheet
 
 **Sharing**
-- Share links to a file or folder, with an optional expiry date and password; folders download as a zip
+- Share links to a file or folder, with an optional expiry date and password; folders download as a zip (made while it downloads)
 - A Shared links page to copy links, show their passwords again and revoke them
 
 **Security**
@@ -36,6 +36,7 @@
 - Changing your email address needs your password and is confirmed by a link sent to the new address (open it while signed in); until then the current address stays your login, and the old address (if confirmed) gets a "wasn't me" link that cancels the change and signs out every device
 - Light, dark and system themes, and a choice of accent colour
 - An admin page for the server owner: every account's avatar, storage use and quota, each user's last login IP address and location (looked up in a local database, nothing sent to a third party), and server totals; create accounts (active immediately, email confirmed), set a user's password (signs them out everywhere), mark non-admin accounts permanent (admins are always permanent), suspend and unsuspend accounts (a suspended user is signed out at once and can't sign in; files and shares are kept, share links show "not found" until unsuspended), and delete accounts (type the email to confirm; the last admin can't be deleted)
+- Limits on password and code guessing and on emails sent to one address; sign-up doesn't reveal whether an address already has an account; deleting your account needs your password
 - Optional hosted mode (`FILEVAULT_MODE=hosted`) for a public instance: accounts unused for 30 days are removed with their files (after a warning email; hosted mode requires SMTP), and new users see a dismissible notice. Administrator, permanent and suspended accounts are never removed. Hosted mode also rate limits sign-ups (5 per IP per hour by default, optional site-wide hourly and daily limits), can give ordinary accounts a smaller default quota, and checks for a confirmed email before a share link is created. Self-hosted is the default and removes nothing
 
 **Tooling**

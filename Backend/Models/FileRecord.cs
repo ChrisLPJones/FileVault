@@ -36,8 +36,10 @@ namespace Backend.Models
     // An opened file ready to stream to the client
     public record DownloadFile(FileRecord File, Stream Stream);
 
-    // A zip ready to stream to the client
-    public record ZipDownload(Stream Stream, string FileName);
+    // A zip that passed every check and is ready to be streamed
+    public record ZipPlan(string FileName, List<ZipEntrySource> Entries);
+
+    public record ZipEntrySource(string Name, FileRecord Item);
 
     public class RenameRequest
     {

@@ -164,6 +164,8 @@ namespace Backend
             builder.Services.AddMemoryCache();
             builder.Services.AddSingleton<AccessTokenGate>();
             builder.Services.AddSingleton<SecurityEventLog>();
+            builder.Services.AddSingleton<FailureThrottle>();
+            builder.Services.AddSingleton<ShareZipLimiter>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();
@@ -276,8 +278,9 @@ namespace Backend
                 foreach (var proxy in app.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [])
                     forwarded.KnownProxies.Add(System.Net.IPAddress.Parse(proxy));
                 if (hostedOptions.IsHosted && forwarded.KnownProxies.Count == 0)
-                    app.Logger.LogWarning("Hosted mode with ForwardedHeaders enabled but no ForwardedHeaders:KnownProxies: no proxy is trusted, so X-Forwarded-For is ignored " +
-                        "and every visitor shares the proxy's IP (the per-IP sign-up limit becomes site-wide). Set KnownProxies to the proxy's address. See docs/DEPLOYMENT.md.");
+                    app.Logger.LogWarning("Hosted mode with ForwardedHeaders enabled but no ForwardedHeaders:KnownProxies: X-Forwarded-For is accepted from any sender, " +
+                        "so anyone who can reach the API directly can fake their address and dodge the per-IP limits. Set KnownProxies to the proxy's address, " +
+                        "or make sure the API can only be reached through the proxy. See docs/DEPLOYMENT.md.");
                 app.UseForwardedHeaders(forwarded);
             }
 

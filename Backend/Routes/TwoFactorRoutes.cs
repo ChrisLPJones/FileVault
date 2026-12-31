@@ -17,14 +17,27 @@ namespace Backend.Routes
                 TwoFactorService twoFactor,
                 AuthServices auth,
                 DatabaseServices db,
+                FailureThrottle throttle,
                 SecurityEventLog securityLog) =>
             {
                 if (request == null ||
                     (string.IsNullOrWhiteSpace(request.Code) && string.IsNullOrWhiteSpace(request.RecoveryCode)))
                     return Results.BadRequest(new { error = "Enter the code from your authenticator app or a recovery code" });
 
+                var retryAfter = TimeSpan.Zero;
                 var (outcome, userId) = await twoFactor.RedeemLoginChallengeAsync(
-                    request.ChallengeToken, request.Code, request.RecoveryCode);
+                    request.ChallengeToken, request.Code, request.RecoveryCode, async id =>
+                    {
+                        // Not from the address the owner last signed in from, so nobody can lock them out
+                        var ip = DeviceDescription.IpAddress(http);
+                        return (ip != null && ip == await db.GetLastLoginIpByIdAsync(id)) ||
+                               throttle.TryAcquire(ThrottleBucket.TwoFactor, id, out retryAfter);
+                    });
+
+                if (outcome == TwoFactorService.ChallengeOutcome.Refused)
+                    return Throttling.TooManyAttempts(http, retryAfter, (await db.GetUserByUserId(userId!))?.Email);
+                if (outcome == TwoFactorService.ChallengeOutcome.Success)
+                    throttle.Reset(ThrottleBucket.TwoFactor, userId!);
 
                 if (outcome == TwoFactorService.ChallengeOutcome.WrongCode)
                 {
@@ -84,6 +97,7 @@ namespace Backend.Routes
 
             // Step 1 of setup: a new secret for the authenticator app (needs the password)
             app.MapPost("/user/2fa/setup", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 TwoFactorSetupRequest? request,
                 DatabaseServices db,
@@ -94,8 +108,8 @@ namespace Backend.Routes
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
 
-                if (string.IsNullOrEmpty(request?.Password) || !BCrypt.Net.BCrypt.Verify(request.Password, account.Password))
-                    return Results.BadRequest(new { error = "Password is incorrect" });
+                if (Throttling.CheckCurrentPassword(http, userId, account, request?.Password, "Password is incorrect") is { } refused)
+                    return refused;
 
                 var setup = await twoFactor.StartSetupAsync(userId, account.Email);
                 if (setup == null)
@@ -148,6 +162,7 @@ namespace Backend.Routes
                 TwoFactorDisableRequest? request,
                 DatabaseServices db,
                 TwoFactorService twoFactor,
+                FailureThrottle throttle,
                 SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
@@ -155,15 +170,19 @@ namespace Backend.Routes
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
 
-                if (string.IsNullOrEmpty(request?.Password) || !BCrypt.Net.BCrypt.Verify(request.Password, account.Password))
-                    return Results.BadRequest(new { error = "Password is incorrect" });
+                if (Throttling.CheckCurrentPassword(http, userId, account, request?.Password, "Password is incorrect") is { } refused)
+                    return refused;
 
-                if (!await twoFactor.VerifyAsync(userId, request.Code, request.RecoveryCode))
+                if (!throttle.TryAcquire(ThrottleBucket.ConfirmCode, userId, out var retryAfter))
+                    return Throttling.TooManyAttempts(http, retryAfter, account.Email);
+
+                if (!await twoFactor.VerifyAsync(userId, request!.Code, request.RecoveryCode))
                 {
                     securityLog.Log(SecurityEvent.TwoFactorFailed, http, account.Email);
                     return Results.BadRequest(new { error = "That code isn't valid" });
                 }
 
+                throttle.Reset(ThrottleBucket.ConfirmCode, userId);
                 await twoFactor.DisableAsync(userId);
                 securityLog.Log(SecurityEvent.TwoFactorChanged, http, account.Email);
                 return Results.Ok(new { success = "Two-factor authentication turned off" });
@@ -181,15 +200,20 @@ namespace Backend.Routes
                 TwoFactorCodeRequest? request,
                 TwoFactorService twoFactor,
                 DatabaseServices db,
+                FailureThrottle throttle,
                 SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
+                if (!throttle.TryAcquire(ThrottleBucket.ConfirmCode, userId, out var retryAfter))
+                    return Throttling.TooManyAttempts(http, retryAfter);
+
                 if (!await twoFactor.VerifyAsync(userId, request?.Code, null))
                 {
                     securityLog.Log(SecurityEvent.TwoFactorFailed, http, SecurityEventLog.EmailClaim(user));
                     return Results.BadRequest(new { error = "That code isn't valid" });
                 }
 
+                throttle.Reset(ThrottleBucket.ConfirmCode, userId);
                 var recoveryCodes = await twoFactor.RegenerateRecoveryCodesAsync(userId);
                 securityLog.Log(SecurityEvent.TwoFactorChanged, http, SecurityEventLog.EmailClaim(user));
                 return Results.Ok(new RecoveryCodesResponse(recoveryCodes));
