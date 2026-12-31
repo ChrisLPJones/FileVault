@@ -25,7 +25,8 @@ namespace Backend.Routes
                 .WithTags("Files")
                 .WithSummary("Add a file or folder to favourites")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("fileId"));
 
             // Unstar a file or folder
             app.MapDelete("/files/{fileId}/favourite", async (
@@ -40,7 +41,8 @@ namespace Backend.Routes
                 .WithTags("Files")
                 .WithSummary("Remove a file or folder from favourites")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("fileId"));
 
             // The user previewed or downloaded a file: it goes to the top of Recent
             app.MapPost("/files/{fileId}/opened", async (
@@ -55,7 +57,8 @@ namespace Backend.Routes
                 .WithTags("Files")
                 .WithSummary("Record that a file was opened (previewed or downloaded), for the Recent list")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("fileId"));
         }
     }
 }

@@ -1,5 +1,6 @@
 using Backend.Models;
 using Backend.Services;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using System.Text.Json;
@@ -20,9 +21,42 @@ namespace Backend.Routes
         private static IResult Success(HttpReturnResult result) =>
             result.Success ? Results.Ok(new { success = result.Message }) : Error(result);
 
+        private static IEnumerable<string?> TransferIds(EndpointFilterInvocationContext context)
+        {
+            var request = context.Body<TransferRequest>();
+            return (request?.SourceIds ?? []).Append(request?.DestinationId);
+        }
+
+        private static bool HasMoreIdsThan(DeleteRequest? request, int max) =>
+            request?.ids.ValueKind == JsonValueKind.Array && request.ids.GetArrayLength() > max;
+
+        // The ids of a bulk delete (one string or a list of them), or null if the body is neither. An
+        // entry that isn't an id in the 36-character form is null: its text is never copied, as it can
+        // be as long as the request allows.
+        private static List<Guid?>? ReadIds(DeleteRequest? request)
+        {
+            static Guid? Read(JsonElement element) => element.TryGetGuid(out var id) ? id : null;
+
+            if (request?.ids.ValueKind == JsonValueKind.String)
+                return [Read(request.ids)];
+            if (request?.ids.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var ids = new List<Guid?>();
+            foreach (var element in request.ids.EnumerateArray())
+            {
+                if (element.ValueKind != JsonValueKind.String)
+                    return null;
+                ids.Add(Read(element));
+            }
+            return ids;
+        }
+
         // Maps all file-related API endpoints
         public static void MapFileRoutes(this IEndpointRouteBuilder app)
         {
+            var idList = IdListLimit.For(app);
+
             // Uploads a file and stores metadata in the database
             app.MapPost("/upload", async (
                 ClaimsPrincipal user,
@@ -62,7 +96,10 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(413)
                 .Produces<ErrorResponse>(507)
-                .WithMetadata(new MultipartUploadMetadata()).RequireAuthorization();
+                .WithMetadata(new MultipartUploadMetadata()).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item,
+                    // Only a form that was read: one that was too large can't be read again
+                    c => [c.HttpContext.Features.Get<IFormFeature>()?.Form?["parentId"].FirstOrDefault()]);
 
             // Create folder metadata in the database
             app.MapPost("/folder", async (
@@ -82,7 +119,8 @@ namespace Backend.Routes
                 .Produces<FolderModel>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(409)
-                .Produces<ErrorResponse>(413).RequireAuthorization();
+                .Produces<ErrorResponse>(413).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, c => [c.Body<FolderModel>()?.ParentId]);
 
             // Returns a list of all files stored for the authenticated user
             app.MapGet("/files", async (
@@ -138,7 +176,8 @@ namespace Backend.Routes
                 .WithTags("Files")
                 .WithSummary("Download a file (supports Range requests)")
                 .Produces(200, contentType: "application/octet-stream")
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("fileId"));
 
             // Downloads several files and/or folders as a single zip
             app.MapPost("/download/zip", async (
@@ -172,7 +211,8 @@ namespace Backend.Routes
                 .Produces(200, contentType: "application/zip")
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(429)
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization().WithMetadata(idList)
+                .LogsOtherAccountIds(OwnedKind.Item, c => c.Body<ZipDownloadRequest>()?.Ids);
 
             // Renames a file or folder
             app.MapPatch("/rename", async (
@@ -188,7 +228,8 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(409).RequireAuthorization();
+                .Produces<ErrorResponse>(409).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, c => [c.Body<RenameRequest>()?.Id]);
 
             // Moves files/folders into another folder (destinationId null = root)
             app.MapPut("/move", async (
@@ -204,7 +245,8 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(409).RequireAuthorization();
+                .Produces<ErrorResponse>(409).RequireAuthorization().WithMetadata(idList)
+                .LogsOtherAccountIds(OwnedKind.Item, TransferIds);
 
             // Copies files/folders into another folder (destinationId null = root)
             app.MapPost("/copy", async (
@@ -231,7 +273,8 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(413)
                 .Produces<ErrorResponse>(429)
-                .Produces<ErrorResponse>(507).RequireAuthorization();
+                .Produces<ErrorResponse>(507).RequireAuthorization().WithMetadata(idList)
+                .LogsOtherAccountIds(OwnedKind.Item, TransferIds);
 
             // Moves a file or folder (and everything inside it) to the recycle bin
             app.MapDelete("/delete/{fileId}", async (
@@ -245,7 +288,8 @@ namespace Backend.Routes
                 .WithTags("Files")
                 .WithSummary("Move a file or folder and everything inside it to the recycle bin")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("fileId"));
 
             // Moves several files/folders to the recycle bin
             app.MapDelete("/delete", async (
@@ -256,33 +300,22 @@ namespace Backend.Routes
                 DatabaseServices db) =>
             {
                 var userId = user.GetUserId();
-                List<string> ids = new();
-
-                if (request?.ids.ValueKind == JsonValueKind.String)
-                {
-                    if (request.ids.GetString() is string id)
-                        ids.Add(id);
-                }
-                else if (request?.ids.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var element in request.ids.EnumerateArray())
-                    {
-                        if (element.ValueKind != JsonValueKind.String)
-                            return Results.BadRequest(new { error = "Invalid ids format" });
-
-                        ids.Add(element.GetString() ?? "");
-                    }
-                }
-                else
-                {
-                    return Results.BadRequest(new { error = "Invalid ids format" });
-                }
-
-                if (ids.Count > RequestLimits.MaxIds(config))
+                // Counted before the list is built
+                if (HasMoreIdsThan(request, RequestLimits.MaxIds(config)))
                     return Results.BadRequest(new { error = RequestLimits.TooManyIds(RequestLimits.MaxIds(config)) });
 
+                var ids = ReadIds(request);
+                if (ids == null)
+                    return Results.BadRequest(new { error = "Invalid ids format" });
+
+                // All or nothing: one answer for another account's ID, one that doesn't exist and text
+                // that isn't an ID
+                var distinct = ids.OfType<Guid>().Distinct().ToList();
+                if (ids.Contains(null) || !await db.OwnsAllItemsAsync(distinct, userId))
+                    return Results.NotFound(new { error = "File not found." });
+
                 var failed = new List<string>();
-                foreach (var fileId in RequestLimits.DistinctIds(ids))
+                foreach (var fileId in distinct.Select(id => id.ToString()))
                 {
                     // Skip items already gone or in the bin, e.g. a child of a folder deleted earlier in this request
                     if (await db.GetItemAsync(fileId, userId) == null)
@@ -302,7 +335,14 @@ namespace Backend.Routes
                 .WithSummary("Move several files/folders to the recycle bin (body: { ids: [...] })")
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
-                .Produces<ErrorResponse>(500).RequireAuthorization();
+                .Produces<ErrorResponse>(404)
+                .Produces<ErrorResponse>(500).RequireAuthorization().WithMetadata(idList)
+                .LogsOtherAccountIds(OwnedKind.Item, c =>
+                {
+                    var request = c.Body<DeleteRequest>();
+                    var max = RequestLimits.MaxIds(c.HttpContext.RequestServices.GetRequiredService<IConfiguration>());
+                    return HasMoreIdsThan(request, max) ? null : ReadIds(request)?.Select(id => id?.ToString());
+                });
         }
     }
 }

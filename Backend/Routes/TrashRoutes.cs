@@ -55,7 +55,8 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(429).RequireAuthorization();
+                .Produces<ErrorResponse>(429).RequireAuthorization().WithMetadata(IdListLimit.For(app))
+                .LogsOtherAccountIds(OwnedKind.Item, c => c.Body<RestoreRequest>()?.Ids);
 
             // Deletes one item in the bin for good
             app.MapDelete("/trash/{id}", async (
@@ -69,7 +70,8 @@ namespace Backend.Routes
                 .WithTags("Recycle bin")
                 .WithSummary("Permanently delete an item in the recycle bin")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("id"));
 
             // Empties the bin
             app.MapDelete("/trash", async (

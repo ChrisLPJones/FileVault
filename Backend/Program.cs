@@ -161,6 +161,7 @@ namespace Backend
             builder.Services.AddScoped<AuthServices>();
             builder.Services.AddScoped<ShareService>();
             builder.Services.AddScoped<TrashService>();
+            builder.Services.AddScoped<OtherAccountCheck>();
             builder.Services.AddScoped<ChunkedUploadService>();
             builder.Services.AddScoped<AccountDeletionService>();
             // Read from config when first needed (and forced below at start-up), so a bad FILEVAULT_MODE stops the API
@@ -313,6 +314,13 @@ namespace Backend
                     context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     context.Response.Headers.RetryAfter = "5";
                     await context.Response.WriteAsJsonAsync(new { error = "The server is busy. Please try again in a moment." });
+                    return;
+                }
+                // Thrown while binding a body over its limit (in Development; otherwise the 413 is set directly)
+                if (error is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge })
+                {
+                    context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                    await context.Response.WriteAsJsonAsync(new { error = "The request is too large." });
                     return;
                 }
                 app.Logger.LogError(error, "Unhandled error on {Method} {Path}", context.Request.Method, context.Request.Path);

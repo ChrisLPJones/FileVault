@@ -32,7 +32,8 @@ namespace Backend.Routes
                 .WithSummary($"Get a thumbnail of an image file (JPEG, PNG, GIF, WebP or BMP), at most {ThumbnailService.MaxDimension}px on its longest side")
                 .Produces(200, contentType: ThumbnailService.MimeType)
                 .Produces(304)
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, DeniedAccess.RouteId("fileId"));
         }
     }
 }

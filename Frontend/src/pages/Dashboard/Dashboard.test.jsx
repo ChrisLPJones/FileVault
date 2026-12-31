@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -6,6 +6,7 @@ import Dashboard from "./Dashboard";
 import { markOpenedAPI } from "../../api/favouritesAPI";
 import { downloadFile } from "../../api/downloadFileAPI";
 import { getAllFilesAPI } from "../../api/getAllFilesAPI";
+import { deleteAPI } from "../../api/deleteAPI";
 
 // Recent should only list files the user actually opened (double-click, Enter, Open) or
 // downloaded, not every file that was selected and so shown in the details pane.
@@ -21,6 +22,7 @@ vi.mock("../../api/getAllFilesAPI", () => ({ getAllFilesAPI: vi.fn(async () => (
 vi.mock("../../api/accountAPI", () => ({
     getUsageAPI: vi.fn(async () => ({ used: 3012, quota: 1024 ** 3, maxUploadBytes: 100 * 1024 ** 2 })),
 }));
+vi.mock("../../api/deleteAPI", () => ({ deleteAPI: vi.fn() }));
 vi.mock("../../api/favouritesAPI", () => ({
     markOpenedAPI: vi.fn(async () => ({})),
     setFavouriteAPI: vi.fn(async () => ({})),
@@ -274,5 +276,28 @@ describe("Reloading the list", () => {
         await act(async () => held[0].resolve({ data: files }));
 
         expect(getAllFilesAPI).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("A refused delete", () => {
+    // jsdom has no modal dialogs
+    beforeAll(() => {
+        HTMLDialogElement.prototype.showModal ??= function showModal() { this.setAttribute("open", ""); };
+        HTMLDialogElement.prototype.close ??= function close() { this.removeAttribute("open"); };
+    });
+
+    it("shows the error and reloads the list", async () => {
+        await renderDashboard();
+        deleteAPI.mockRejectedValueOnce({ response: { status: 404, data: { error: "File not found." } } });
+        getAllFilesAPI.mockResolvedValueOnce({ data: files.filter((file) => file._id !== "f2") });
+
+        await userEvent.click(tile("notes.txt"));
+        await userEvent.keyboard("{Delete}");
+        await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+
+        expect(await screen.findByText("File not found.")).toBeInTheDocument();
+        expect(deleteAPI).toHaveBeenCalledWith(["f1"]);
+        await waitFor(() => expect(screen.queryByText("plan.pdf", { selector: ".file-name" })).not.toBeInTheDocument());
+        expect(tile("notes.txt")).toBeInTheDocument();
     });
 });

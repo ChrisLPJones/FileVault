@@ -10,6 +10,10 @@ public static class RequestLimits
 
     public static int MaxIds(IConfiguration config) => config.GetValue(IdsKey, 10_000);
 
+    // The largest body of a request that lists IDs, so that a huge one isn't parsed. At least 1 MB,
+    // and it grows with a raised Limits:MaxIdsPerRequest (an ID takes under 40 bytes of JSON).
+    public static long MaxIdListBytes(IConfiguration config) => Math.Max(1024 * 1024, MaxIds(config) * 64L + 64 * 1024);
+
     // Files and folders in one zip or copy, counting everything inside the selected folders
     // (Kept below int.MaxValue: one more than this is asked of the database)
     public static int MaxItems(IConfiguration config) => Math.Min(config.GetValue(ItemsKey, 100_000), int.MaxValue - 1);

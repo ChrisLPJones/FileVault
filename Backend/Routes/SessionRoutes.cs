@@ -51,7 +51,8 @@ namespace Backend.Routes
                 .WithTags("Sessions")
                 .WithSummary("Sign a session out: that device is logged out when its access token next needs renewing")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Session, DeniedAccess.RouteId("id"));
 
             // Signs out every session except this one
             app.MapPost("/user/sessions/revoke-others", async (

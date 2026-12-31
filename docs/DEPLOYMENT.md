@@ -229,7 +229,7 @@ memory, so a restart clears them.
 | Restores from the recycle bin running at once per signed-in account | 1 | `user-restore` (`PermitLimit` only) |
 | Full file list and recycle bin loads running at once per account, together. Up to 8 more wait, for up to 10 seconds | 2 | `listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
 | Shared-folder pages being listed at once per share link (one at a time per visitor address). Up to 16 more wait, for up to 10 seconds | 2 | `share-listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
-| Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
+| Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`). The request body of these routes is limited to 1 MB, or more if this is raised enough to need it; a larger one gets 413 |
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 | Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
 
@@ -563,9 +563,19 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
 
 - Events: `login_failed`, `login_suspended`, `login_ok`, `2fa_failed`, `rate_limited`, `password_changed`,
   `2fa_changed`, `share_denied`, `access_denied`, `password_check_failed` (a wrong current password
-  from a signed-in session, e.g. when changing the password or deleting the account). `user=unknown` means the typed account does not exist
+  from a signed-in session, e.g. when changing the password or deleting the account), `account_created`.
+  `user=unknown` means the typed account does not exist
   (the typed text is never logged); `user=-` means nobody is signed in. Passwords, codes, share tokens,
   session tokens and request bodies are never logged.
+- `access_denied`: a signed-in user who is not an administrator called an admin route, or a request was
+  refused and named a file, folder, recycle bin entry, share link, upload or session of **another**
+  account (view, download, zip, rename, move, copy, delete, restore, share, upload routes and so on).
+  `user` is who asked. One line per request, however many items it names. The answer is the same as for
+  an ID that doesn't exist, and nothing is logged for those, or for your own items that are gone or in
+  the recycle bin. Public share links use `share_denied`.
+- `account_created`: an account was actually made. From sign-up, `user` is the new account and `ip` the
+  visitor's; a taken address, a refused or a paused sign-up writes nothing. From an administrator
+  (`POST /admin/users`), `user` is the new account and `ip` the administrator's.
 - `user` holds only letters, digits and `@ . _ + -` (64 characters at most), so a visitor cannot forge
   fields or extra lines.
 - Every message is one line: the console logger runs with `SingleLine` on and colours off
