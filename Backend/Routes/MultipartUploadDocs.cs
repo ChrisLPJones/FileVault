@@ -1,4 +1,4 @@
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Swashbuckle.AspNetCore.SwaggerGen;
 
 namespace Backend.Routes
@@ -18,23 +18,23 @@ namespace Backend.Routes
             if (upload == null)
                 return;
 
-            var properties = new Dictionary<string, OpenApiSchema>
+            var properties = new Dictionary<string, IOpenApiSchema>
             {
-                [upload.FieldName] = new() { Type = "string", Format = "binary", Description = upload.Description }
+                [upload.FieldName] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "binary", Description = upload.Description }
             };
             if (upload.IncludeParentId)
-                properties["parentId"] = new() { Type = "string", Description = "Folder ID to upload into (omit for the root)" };
+                properties["parentId"] = new OpenApiSchema { Type = JsonSchemaType.String, Description = "Folder ID to upload into (omit for the root)" };
 
             operation.RequestBody = new OpenApiRequestBody
             {
                 Required = true,
-                Content =
+                Content = new Dictionary<string, OpenApiMediaType>
                 {
                     ["multipart/form-data"] = new OpenApiMediaType
                     {
                         Schema = new OpenApiSchema
                         {
-                            Type = "object",
+                            Type = JsonSchemaType.Object,
                             Required = new HashSet<string> { upload.FieldName },
                             Properties = properties
                         }

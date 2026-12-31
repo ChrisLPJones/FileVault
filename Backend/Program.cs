@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using System.Text;
 using System.Threading.RateLimiting;
 
@@ -271,7 +271,7 @@ namespace Backend
                     ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
                 };
                 // By default only loopback proxies are trusted; the proxy is usually another container
-                forwarded.KnownNetworks.Clear();
+                forwarded.KnownIPNetworks.Clear();
                 forwarded.KnownProxies.Clear();
                 foreach (var proxy in app.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [])
                     forwarded.KnownProxies.Add(System.Net.IPAddress.Parse(proxy));
