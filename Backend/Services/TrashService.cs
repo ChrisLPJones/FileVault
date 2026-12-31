@@ -46,38 +46,52 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
             return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         // Check everything before changing anything
-        var entries = new List<FileRecord>();
+        var entries = new List<string>();
+        var takenForCheck = new Dictionary<string, HashSet<string>>();
         foreach (var id in RequestLimits.DistinctIds(ids))
         {
             var entry = Guid.TryParse(id, out _) ? await db.GetTrashEntryAsync(id, userId) : null;
             if (entry == null)
                 return HttpReturnResult.NotFound("Item not found in the recycle bin.");
             var folder = entry.ParentId == null ? null : await db.GetFolderById(entry.ParentId, userId);
-            var height = entry.IsDirectory ? await db.GetTreeHeightAsync(entry.Guid, userId) : 1;
+            var (height, longest) = await db.GetTreeShapeAsync(entry.Guid, userId);
             if (FileServices.DepthError(folder?.Path ?? "", height) is { } depthError)
                 return depthError;
-            entries.Add(entry);
+            var name = await FreeNameAsync(entry, folder?._id, takenForCheck, db, userId);
+            if (PathErrorFor(entry, longest, folder?.Path, name) is { } pathError)
+                return pathError;
+            entries.Add(entry.Guid);
         }
 
         // Names already used per destination folder, including ones given out in this request
         var takenByFolder = new Dictionary<string, HashSet<string>>();
 
+        var restored = 0;
         try
         {
-            foreach (var entry in entries)
+            foreach (var id in entries)
             {
+                // Read again: restoring an entry above this one has rewritten its path
+                var entry = await db.GetTrashEntryAsync(id, userId);
+                if (entry == null) // restored or deleted by another request meanwhile
+                    continue;
+                var longest = (await db.GetTreeShapeAsync(id, userId)).LongestPath;
                 var parent = entry.ParentId == null ? null : await db.GetFolderById(entry.ParentId, userId);
-                var key = parent?._id ?? "";
-                if (!takenByFolder.TryGetValue(key, out var taken))
-                    takenByFolder[key] = taken = await db.GetNamesInFolderAsync(parent?._id, userId);
-
-                var name = FileServices.GetUniqueName(entry.Name, entry.IsDirectory, taken);
-                taken.Add(name);
+                var name = await FreeNameAsync(entry, parent?._id, takenByFolder, db, userId);
+                // The original folder can have come back under a longer path earlier in this request,
+                // after the check above: the root then
+                if (parent != null && PathErrorFor(entry, longest, parent.Path, name) != null)
+                {
+                    takenByFolder[parent._id!].Remove(name);
+                    parent = null;
+                    name = await FreeNameAsync(entry, null, takenByFolder, db, userId);
+                }
 
                 await db.RestoreFromTrashAsync(entry, parent?._id, name, $"{parent?.Path ?? ""}/{name}", userId);
+                restored++;
             }
 
-            return new HttpReturnResult(true, $"Restored {entries.Count} item(s)");
+            return new HttpReturnResult(true, $"Restored {restored} item(s)");
         }
         catch (Exception ex)
         {
@@ -85,6 +99,22 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
             return new HttpReturnResult(false, "Error restoring items") { StatusCode = 500 };
         }
     }
+
+    // The entry's name in the folder (null = root), numbered if taken, and now counted as taken
+    private static async Task<string> FreeNameAsync(FileRecord entry, string? folderId,
+        Dictionary<string, HashSet<string>> takenByFolder, DatabaseServices db, string userId)
+    {
+        if (!takenByFolder.TryGetValue(folderId ?? "", out var taken))
+            takenByFolder[folderId ?? ""] = taken = await db.GetNamesInFolderAsync(folderId, userId);
+
+        var name = FileServices.GetUniqueName(entry.Name, entry.IsDirectory, taken);
+        taken.Add(name);
+        return name;
+    }
+
+    // An error if restoring the entry there would make its longest path too long
+    private static HttpReturnResult? PathErrorFor(FileRecord entry, int longest, string? folderPath, string name) =>
+        FileServices.PathError(longest - entry.Path.Length + $"{folderPath}/{name}".Length, longest);
 
     // Delete one bin entry for good (rows and stored files)
     public async Task<HttpReturnResult> DeletePermanentlyAsync(string id, DatabaseServices db, string userId)

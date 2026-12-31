@@ -159,7 +159,13 @@ namespace Backend.Test
         [Fact]
         public async Task SignedInZips_AreLimitedPerAccount()
         {
-            var one = WithSettings(("RateLimiting:user-zip:PermitLimit", "1"));
+            var logs = new CapturingLoggerProvider();
+            var one = WithHost(builder =>
+            {
+                builder.UseSetting("RateLimiting:user-zip:PermitLimit", "1");
+                builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
+                builder.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs));
+            }, Factory);
             var client = await NewUserAsync(one);
             var other = await NewUserAsync(one);
             var id = await UploadFileAsync(client, "a.txt", "hello");
@@ -173,6 +179,7 @@ namespace Backend.Test
                 refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
                 (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Contain("zip downloads running");
                 (await ZipAsync(other, otherId)).StatusCode.Should().Be(HttpStatusCode.OK);
+                logs.Messages.Should().ContainSingle(m => m.Message.StartsWith("FV_SECURITY event=rate_limited user=core_"));
             }
             (await ZipAsync(client, id)).StatusCode.Should().Be(HttpStatusCode.OK);
             (await ZipAsync(client, id)).StatusCode.Should().Be(HttpStatusCode.OK);
@@ -363,6 +370,392 @@ namespace Backend.Test
 
             Convert.ToInt32(await TestDatabase.ScalarAsync(Factory,
                 "SELECT DownloadCount FROM Shares WHERE ItemId = @Id", ("@Id", folder))).Should().Be(4);
+        }
+    }
+
+    public class ItemLimitTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
+    {
+        private const string Full = "Item limit reached: you can keep at most";
+
+        // A new account has the four starter folders
+        private WebApplicationFactory<Program> Limited(int max) => WithSettings(("Limits:MaxItemsPerAccount", $"{max}"));
+
+        private static async Task ShouldBeFullAsync(HttpResponseMessage response)
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge, await response.Content.ReadAsStringAsync());
+            (await response.Content.ReadAsStringAsync()).Should().Contain(Full);
+        }
+
+        private static Task<HttpResponseMessage> FolderAsync(HttpClient client, string name) =>
+            client.PostAsJsonAsync("/folder", new { name });
+
+        private static Task<HttpResponseMessage> StartAsync(HttpClient client, string name) =>
+            client.PostAsJsonAsync("/uploads", new { name, size = 3 });
+
+        [Fact]
+        public async Task StarterFolders_AreCreated_EvenPastTheLimit()
+        {
+            var client = await NewUserAsync(Limited(2));
+
+            (await ListFilesAsync(client)).Should().HaveCount(4);
+            await ShouldBeFullAsync(await FolderAsync(client, "more"));
+        }
+
+        [Fact]
+        public async Task FoldersUploadsAndCopies_StopAtTheLimit_CountingTheRecycleBin()
+        {
+            var client = await NewUserAsync(Limited(6));
+            var file = await UploadFileAsync(client, "a.txt", "abc"); // 5
+            var folder = await CreateFolderAsync(client, "f"); // 6
+
+            await ShouldBeFullAsync(await FolderAsync(client, "g"));
+            await ShouldBeFullAsync(await UploadAsync(client, "b.txt", "abc"));
+            await ShouldBeFullAsync(await StartAsync(client, "c.txt"));
+            await ShouldBeFullAsync(await client.PostAsJsonAsync("/copy", new { sourceIds = new[] { file }, destinationId = folder }));
+
+            // In the bin it still counts
+            (await client.SendAsync(new HttpRequestMessage(HttpMethod.Delete, "/delete") { Content = JsonContent.Create(new { ids = new[] { file } }) }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            await ShouldBeFullAsync(await FolderAsync(client, "g"));
+            (await client.DeleteAsync("/trash")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await FolderAsync(client, "g")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task Copy_CountsEveryCopy_BeforeMakingAny()
+        {
+            var client = await NewUserAsync(Limited(8));
+            var folder = await CreateFolderAsync(client, "pair"); // 5
+            await UploadFileAsync(client, "a.txt", "abc", folder); // 6
+            var file = await UploadFileAsync(client, "b.txt", "abc"); // 7
+
+            await ShouldBeFullAsync(await client.PostAsJsonAsync("/copy", new { sourceIds = new[] { folder } }));
+            (await ListFilesAsync(client)).Should().HaveCount(7);
+            (await client.PostAsJsonAsync("/copy", new { sourceIds = new[] { file } })).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task ChunkedUploads_CountPendingOnes_AndAreCheckedAgainAtCompletion()
+        {
+            var client = await NewUserAsync(Limited(6));
+            var started = await StartAsync(client, "a.bin");
+            started.StatusCode.Should().Be(HttpStatusCode.OK);
+            var uploadId = (await ReadJsonAsync(started)).GetProperty("uploadId").GetString()!;
+            (await StartAsync(client, "b.bin")).StatusCode.Should().Be(HttpStatusCode.OK);
+            await ShouldBeFullAsync(await StartAsync(client, "c.bin")); // two are already on the way
+
+            (await client.PutAsync($"/uploads/{uploadId}/chunks/0", new ByteArrayContent("abc"u8.ToArray())))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            await CreateFolderAsync(client, "x");
+            var last = await CreateFolderAsync(client, "y");
+            await ShouldBeFullAsync(await client.PostAsync($"/uploads/{uploadId}/complete", null));
+
+            (await client.SendAsync(new HttpRequestMessage(HttpMethod.Delete, "/delete") { Content = JsonContent.Create(new { ids = new[] { last } }) }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.DeleteAsync("/trash")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.PostAsync($"/uploads/{uploadId}/complete", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task Move_IntoItselfOrBelow_IsRefused_HoweverDeep()
+        {
+            var client = await NewUserAsync();
+            var top = await CreateFolderAsync(client, "top");
+            var deepest = top;
+            for (var i = 0; i < 20; i++)
+                deepest = await CreateFolderAsync(client, $"d{i}", deepest);
+            var other = await CreateFolderAsync(client, "other");
+
+            foreach (var destination in new[] { top, deepest })
+            {
+                var refused = await client.PutAsJsonAsync("/move", new { sourceIds = new[] { top }, destinationId = destination });
+                refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+                (await refused.Content.ReadAsStringAsync()).Should().Contain("into itself");
+            }
+            (await client.PutAsJsonAsync("/move", new { sourceIds = new[] { other }, destinationId = deepest }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task SharedFolderPage_ListsTheFirstEntriesInOrder_AndTotalsEverything()
+        {
+            var client = await NewUserAsync();
+            var folder = await CreateFolderAsync(client, "shared");
+            var sub = await CreateFolderAsync(client, "b", folder);
+            foreach (var name in new[] { "_under", "Zed", "alpha", "a.b", "\u00e9clair", "a b" })
+                await UploadFileAsync(client, "x.txt", "12345", await CreateFolderAsync(client, name, sub));
+            await UploadFileAsync(client, "B.txt", "123", folder);
+            var token = await ShareTokenAsync(client, folder);
+
+            async Task<(long size, List<string> paths)> PageAsync()
+            {
+                var page = await ReadJsonAsync(await Anonymous().GetAsync($"/s/{token}"));
+                return (page.GetProperty("size").GetInt64(),
+                    page.GetProperty("files").EnumerateArray().Select(e => e.GetProperty("path").GetString()!).ToList());
+            }
+
+            var (size, paths) = await PageAsync();
+            size.Should().Be(33);
+            paths.Should().HaveCount(14).And.Equal(paths.Order(StringComparer.OrdinalIgnoreCase));
+
+            // Far more than the page lists, added straight to the database
+            await ExecuteSqlAsync(@"
+                INSERT INTO Files (FileName, IsDirectory, FilePath, GUID, UserId, Size, ParentId)
+                SELECT CONCAT('n', 1000 + n.value), 0, CONCAT(f.FilePath, '/n', 1000 + n.value), CONVERT(NVARCHAR(100), NEWID()), f.UserId, 2, f.GUID
+                FROM Files f CROSS JOIN GENERATE_SERIES(1, 1005) n WHERE f.GUID = @Id", ("@Id", folder));
+
+            var (bigSize, first) = await PageAsync();
+            bigSize.Should().Be(33 + 2 * 1005);
+            first.Should().HaveCount(ShareService.MaxListedEntries).And.Equal(first.Order(StringComparer.OrdinalIgnoreCase));
+            first.Should().Contain(paths.Where(p => string.Compare(p, "n", StringComparison.OrdinalIgnoreCase) < 0));
+        }
+
+        [Theory]
+        [InlineData("Limits:MaxItemsPerAccount")]
+        public void AnItemLimitOfZero_StopsTheApiStarting(string key)
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [key] = "0" }).Build();
+
+            var check = () => RequestLimits.Validate(config);
+
+            check.Should().Throw<InvalidOperationException>().WithMessage($"*{key}*");
+        }
+    }
+
+    public class PathAndCopyLimitTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
+    {
+        // With the 19 characters and its slash, a path of exactly FileServices.MaxPathLength
+        private const string Fits = "fits-exactly-19.txt";
+
+        private static async Task ShouldBeTooLongAsync(HttpResponseMessage response)
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync());
+            (await response.Content.ReadAsStringAsync()).Should().Contain("longer than 1,024 characters");
+        }
+
+        // Four folders inside each other: the last one's path is 1004 characters
+        private async Task<(string top, string deepest)> ChainAsync(HttpClient client)
+        {
+            var top = await CreateFolderAsync(client, new string('a', 250));
+            var deepest = top;
+            foreach (var letter in "bcd")
+                deepest = await CreateFolderAsync(client, new string(letter, 250), deepest);
+            return (top, deepest);
+        }
+
+        private static Task<HttpResponseMessage> FolderAsync(HttpClient client, string name, string? parentId) =>
+            client.PostAsJsonAsync("/folder", new { name, parentId });
+
+        private static Task<HttpResponseMessage> RenameAsync(HttpClient client, string id, string newName) =>
+            client.PatchAsJsonAsync("/rename", new { id, newName });
+
+        private static Task<HttpResponseMessage> MoveAsync(HttpClient client, string id, string? destinationId) =>
+            client.PutAsJsonAsync("/move", new { sourceIds = new[] { id }, destinationId });
+
+        private static Task<HttpResponseMessage> CopyAsync(HttpClient client, string id, string? destinationId) =>
+            client.PostAsJsonAsync("/copy", new { sourceIds = new[] { id }, destinationId });
+
+        private static async Task BinAndRestoreAsync(HttpClient client, string id, HttpStatusCode expected)
+        {
+            (await client.SendAsync(new HttpRequestMessage(HttpMethod.Delete, "/delete") { Content = JsonContent.Create(new { ids = new[] { id } }) }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            var restored = await client.PostAsJsonAsync("/trash/restore", new { ids = new[] { id } });
+            restored.StatusCode.Should().Be(expected, await restored.Content.ReadAsStringAsync());
+        }
+
+        [Fact]
+        public async Task FoldersAndUploads_StopAtTheLongestPath()
+        {
+            var client = await NewUserAsync();
+            var (_, deepest) = await ChainAsync(client);
+
+            await ShouldBeTooLongAsync(await FolderAsync(client, Fits + "x", deepest));
+            await ShouldBeTooLongAsync(await UploadAsync(client, Fits + "x", "abc", deepest));
+            await ShouldBeTooLongAsync(await client.PostAsJsonAsync("/uploads", new { name = Fits + "x", size = 3, parentId = deepest }));
+            (await FolderAsync(client, Fits, deepest)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task ChunkedCompletion_ChecksTheNumberedName_AndReleasesItsClaim()
+        {
+            var client = await NewUserAsync();
+            var (_, deepest) = await ChainAsync(client);
+            var started = await client.PostAsJsonAsync("/uploads", new { name = Fits, size = 3, parentId = deepest });
+            started.StatusCode.Should().Be(HttpStatusCode.OK);
+            var uploadId = (await ReadJsonAsync(started)).GetProperty("uploadId").GetString()!;
+            (await client.PutAsync($"/uploads/{uploadId}/chunks/0", new ByteArrayContent("abc"u8.ToArray())))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            var other = await UploadFileAsync(client, Fits, "abc", deepest); // takes the name
+
+            await ShouldBeTooLongAsync(await client.PostAsync($"/uploads/{uploadId}/complete", null));
+
+            (await client.DeleteAsync($"/delete/{other}")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.PostAsync($"/uploads/{uploadId}/complete", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task RenameMoveCopyAndRestore_CantMakeAPathTooLong()
+        {
+            var client = await NewUserAsync();
+            var (top, deepest) = await ChainAsync(client);
+            var file = await UploadFileAsync(client, Fits, "abc", deepest);
+            var shortFolder = await CreateFolderAsync(client, "s");
+            var inShort = await CreateFolderAsync(client, new string('e', 30), shortFolder);
+
+            // The longest path below counts, also when the item itself is short
+            await ShouldBeTooLongAsync(await RenameAsync(client, file, "x" + Fits));
+            await ShouldBeTooLongAsync(await RenameAsync(client, top, new string('a', 251)));
+            await ShouldBeTooLongAsync(await MoveAsync(client, top, shortFolder));
+            await ShouldBeTooLongAsync(await MoveAsync(client, inShort, deepest));
+            await ShouldBeTooLongAsync(await CopyAsync(client, top, shortFolder));
+            await ShouldBeTooLongAsync(await CopyAsync(client, inShort, deepest));
+            await ShouldBeTooLongAsync(await CopyAsync(client, file, deepest)); // "... (1).txt"
+
+            // Restoring where the name has been taken would number it past the limit
+            (await client.DeleteAsync($"/delete/{file}")).StatusCode.Should().Be(HttpStatusCode.OK);
+            await UploadFileAsync(client, Fits, "new", deepest);
+            await ShouldBeTooLongAsync(await client.PostAsJsonAsync("/trash/restore", new { ids = new[] { file } }));
+
+        }
+
+        [Fact]
+        public async Task PathsAlreadyTooLong_CanStillBeShortenedOrKept()
+        {
+            var client = await NewUserAsync();
+            var top = await CreateFolderAsync(client, "old-folder");
+            var sub = await CreateFolderAsync(client, "sub", top);
+            var file = await UploadFileAsync(client, "a.txt", "abc", sub);
+            var target = await CreateFolderAsync(client, "a-folder-with-a-longer-name");
+            // As stored before there was a limit
+            await ExecuteSqlAsync("UPDATE Files SET FilePath = CONCAT(FilePath, REPLICATE(CAST('x' AS NVARCHAR(MAX)), 2000)) WHERE GUID = @Id",
+                ("@Id", file));
+
+            await ShouldBeTooLongAsync(await RenameAsync(client, top, "old-folder-longer"));
+            await ShouldBeTooLongAsync(await MoveAsync(client, top, target));
+            await ShouldBeTooLongAsync(await CopyAsync(client, top, null)); // a copy is new: no exception
+
+            (await RenameAsync(client, top, "new-folder")).StatusCode.Should().Be(HttpStatusCode.OK); // same length
+            (await RenameAsync(client, top, "old")).StatusCode.Should().Be(HttpStatusCode.OK);
+            await BinAndRestoreAsync(client, top, HttpStatusCode.OK); // in place
+            (await MoveAsync(client, sub, null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task Copies_RunOneAtATimePerAccount()
+        {
+            var logs = new CapturingLoggerProvider();
+            var app = WithHost(builder =>
+            {
+                builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
+                builder.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs));
+            }, Factory);
+            var client = await NewUserAsync(app);
+            var other = await NewUserAsync(app);
+            var id = await UploadFileAsync(client, "a.txt", "abc");
+            var otherId = await UploadFileAsync(other, "a.txt", "abc");
+            var userId = (await TestDatabase.ScalarAsync(Factory, "SELECT UserId FROM Files WHERE GUID = @Id", ("@Id", id)))!
+                .ToString()!.ToLowerInvariant();
+
+            using (app.Services.GetRequiredService<UserCopyLimiter>().TryEnter(userId))
+            {
+                var refused = await CopyAsync(client, id, null);
+                refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+                (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Contain("A copy is already running");
+                (await CopyAsync(other, otherId, null)).StatusCode.Should().Be(HttpStatusCode.OK);
+                logs.Messages.Should().ContainSingle(m => m.Message.StartsWith("FV_SECURITY event=rate_limited user=core_"));
+            }
+            (await CopyAsync(client, id, null)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await CopyAsync(client, id, null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+    }
+
+    // Restoring or moving a folder together with something inside it: every path below must follow
+    public class NestedRelocationTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
+    {
+        private static async Task<string> BinAsync(HttpClient client, string id)
+        {
+            (await client.DeleteAsync($"/delete/{id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+            return id;
+        }
+
+        private static async Task RestoreAsync(HttpClient client, params string[] ids)
+        {
+            var response = await client.PostAsJsonAsync("/trash/restore", new { ids });
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        }
+
+        // Every path apart from the starter folders
+        private static async Task<List<string>> PathsAsync(HttpClient client) =>
+            (await ListFilesAsync(client)).Select(f => f.GetProperty("path").GetString()!)
+                .Where(p => !FileServices.DefaultFolderNames.Contains(p.TrimStart('/'))).Order(StringComparer.Ordinal).ToList();
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Restore_AFolderAndOneBinnedFromInsideIt_KeepsEveryPath(bool outerFirst)
+        {
+            var client = await NewUserAsync();
+            var y = await CreateFolderAsync(client, "Y");
+            var x = await CreateFolderAsync(client, "X", y);
+            var sub = await CreateFolderAsync(client, "sub", x);
+            await UploadFileAsync(client, "child.txt", "abc", sub);
+            await BinAsync(client, x);
+            await BinAsync(client, y);
+            await CreateFolderAsync(client, "Y"); // the name is taken
+
+            await RestoreAsync(client, outerFirst ? [y, x] : [x, y]);
+
+            // Inner first: its folder is still in the bin, so it goes to the root
+            var inner = outerFirst ? "/Y (1)/X" : "/X";
+            (await PathsAsync(client)).Should().BeEquivalentTo(
+                ["/Y", "/Y (1)", inner, $"{inner}/sub", $"{inner}/sub/child.txt"]);
+        }
+
+        [Fact]
+        public async Task Restore_GoesToTheRoot_WhenTheReturnedFolderWouldMakeThePathTooLong()
+        {
+            var client = await NewUserAsync();
+            var y = await CreateFolderAsync(client, "Y");
+            var x = await CreateFolderAsync(client, "X", y);
+            var deepest = x;
+            foreach (var letter in "abc")
+                deepest = await CreateFolderAsync(client, new string(letter, 250), deepest);
+            await CreateFolderAsync(client, new string('d', 250), deepest);
+            await UploadFileAsync(client, "fifteen-chars.t", "abc", // the whole path is 1024 characters
+                (await ListFilesAsync(client)).Where(f => f.GetProperty("name").GetString() == new string('d', 250)).Select(Id).Single());
+            await BinAsync(client, x);
+            await CreateFolderAsync(client, "X", y); // takes the name inside Y
+            await BinAsync(client, y);
+
+            // Y comes back first, so X could only return to it as "X (1)": four characters too long
+            await RestoreAsync(client, y, x);
+
+            var paths = await PathsAsync(client);
+            var chain = $"{new string('a', 250)}/{new string('b', 250)}/{new string('c', 250)}/{new string('d', 250)}";
+            // /Y with the new X in it, and the restored X with everything below it at the root
+            paths.Should().Contain(["/X", "/Y", "/Y/X", $"/X/{chain}/fifteen-chars.t"]).And.HaveCount(8);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Move_AFolderTogetherWithOneInsideIt_KeepsEveryPath(bool outerFirst)
+        {
+            var client = await NewUserAsync();
+            var f = await CreateFolderAsync(client, "F");
+            var n = await CreateFolderAsync(client, "nested", f);
+            var sub = await CreateFolderAsync(client, "sub", n);
+            await UploadFileAsync(client, "child.txt", "abc", sub);
+            await UploadFileAsync(client, "own.txt", "abc", f);
+            var target = await CreateFolderAsync(client, "a-longer-target");
+
+            var response = await client.PutAsJsonAsync("/move",
+                new { sourceIds = outerFirst ? new[] { f, n } : [n, f], destinationId = target });
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            (await PathsAsync(client)).Should().BeEquivalentTo(
+                ["/a-longer-target", "/a-longer-target/F", "/a-longer-target/F/own.txt", "/a-longer-target/nested",
+                    "/a-longer-target/nested/sub", "/a-longer-target/nested/sub/child.txt"]);
         }
     }
 
@@ -776,6 +1169,43 @@ namespace Backend.Test
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
+        public async Task AnEmailThatIsHeldBack_LeavesTheWaitingLinkWorking(bool taken)
+        {
+            var target = NewEmail();
+            if (taken)
+                await RegisterOnlyAsync(_app, target);
+            var (_, client) = await UserAsync();
+            Task<HttpResponseMessage> AskAsync() =>
+                client.PostAsJsonAsync("/user/email/change", new { email = target, currentPassword = Password });
+            async Task<string?> ExpiresAsync() =>
+                (await ReadJsonAsync(await client.GetAsync("/user/info"))).GetProperty("pendingEmailExpiresAt").GetString();
+            var first = await ReadJsonAsync(await AskAsync());
+            var expires = await ExpiresAsync();
+            await SettleAsync();
+
+            // The address has had its share of mail for the hour
+            var throttle = _app.Services.GetRequiredService<FailureThrottle>();
+            while (throttle.TryAcquire(ThrottleBucket.AddressEmail, $"change:{target}", out _)) { }
+            var mails = _emails.Sent.Count(m => m.To == target);
+
+            var again = await AskAsync();
+            again.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await ReadJsonAsync(again)).GetProperty("success").GetString().Should().Be(first.GetProperty("success").GetString());
+            (await client.PostAsync("/user/email/resend", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await ExpiresAsync()).Should().Be(expires);
+            await SettleAsync();
+            _emails.Sent.Count(m => m.To == target).Should().Be(mails);
+
+            if (!taken)
+            {
+                var link = Regex.Match(_emails.Sent.Last(m => m.To == target).Body, @"confirm-email\?token=([A-Za-z0-9_-]{43})").Groups[1].Value;
+                (await client.PostAsJsonAsync("/user/email/confirm", new { token = link })).StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
         public async Task EmailChangeMailsToOneAddress_AreLimited(bool taken)
         {
             var target = NewEmail();
@@ -992,6 +1422,7 @@ namespace Backend.Test
         [InlineData("signin-known-failures")]
         [InlineData("2fa-known-failures")]
         [InlineData("user-zip")]
+        [InlineData("user-copy")]
         public void ALimitOfZero_StopsTheApiStarting(string policy)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(

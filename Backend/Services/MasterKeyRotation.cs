@@ -149,7 +149,9 @@ public static class MasterKeyRotation
             {
                 try { await transaction.RollbackAsync(CancellationToken.None); }
                 catch (Exception) { /* the connection is gone; SQL Server rolls back when the session ends */ }
-                await transaction.DisposeAsync();
+                // Disposing can throw for the same reason, and must not replace the result
+                try { await transaction.DisposeAsync(); }
+                catch (Exception) { /* nothing left to release */ }
             }
         }
     }

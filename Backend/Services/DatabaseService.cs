@@ -240,9 +240,10 @@ public partial class DatabaseServices
 
 
 
-    // How many levels an item and everything below it take up (a file or empty folder is 1). Counts
-    // items in the recycle bin too: a move or restore rewrites their paths with the rest.
-    public Task<int> GetTreeHeightAsync(string guid, string userId) =>
+    // How many levels an item and everything below it take up (a file or empty folder is 1), and the
+    // length of the longest path among them. Counts items in the recycle bin too: a move or restore
+    // rewrites their paths with the rest.
+    public Task<(int Height, int LongestPath)> GetTreeShapeAsync(string guid, string userId) =>
         RetryOnDeadlockAsync(async () =>
         {
             await using var connection = new SqlConnection(_connectionString);
@@ -250,16 +251,18 @@ public partial class DatabaseServices
 
             await using var command = new SqlCommand(@"
                 WITH Tree AS (
-                    SELECT GUID, 1 AS Depth FROM Files WHERE GUID = @GUID AND UserId = @UserId
+                    SELECT GUID, 1 AS Depth, DATALENGTH(FilePath) / 2 AS Length FROM Files WHERE GUID = @GUID AND UserId = @UserId
                     UNION ALL
-                    SELECT f.GUID, t.Depth + 1 FROM Files f
+                    SELECT f.GUID, t.Depth + 1, DATALENGTH(f.FilePath) / 2 FROM Files f
                     INNER JOIN Tree t ON f.ParentId = t.GUID
                     WHERE f.UserId = @UserId
                 )
-                SELECT ISNULL(MAX(Depth), 1) FROM Tree OPTION (MAXRECURSION 200);", connection);
+                SELECT ISNULL(MAX(Depth), 1), ISNULL(MAX(Length), 0) FROM Tree OPTION (MAXRECURSION 200);", connection);
             command.Parameters.AddWithValue("@GUID", guid);
             command.Parameters.AddWithValue("@UserId", userId);
-            return Convert.ToInt32(await command.ExecuteScalarAsync());
+            await using var reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            return (reader.GetInt32(0), Convert.ToInt32(reader.GetValue(1)));
         });
 
 
@@ -308,6 +311,22 @@ public partial class DatabaseServices
 
         try
         {
+            // The old path comes from the row, locked until the commit, not from the caller: moving or
+            // renaming a folder above it since the caller read the item will have changed it
+            string? oldPath;
+            await using (var command = new SqlCommand(
+                "SELECT FilePath FROM Files WITH (UPDLOCK, ROWLOCK) WHERE GUID = @GUID AND UserId = @UserId", connection, transaction))
+            {
+                command.Parameters.AddWithValue("@GUID", item.Guid);
+                command.Parameters.AddWithValue("@UserId", userId);
+                oldPath = await command.ExecuteScalarAsync() as string;
+            }
+            if (oldPath == null) // deleted meanwhile
+            {
+                await transaction.RollbackAsync();
+                return;
+            }
+
             const string updateItem = @"
                 UPDATE Files
                 SET FileName = @Name, FilePath = @Path, ParentId = @ParentId, UpdatedAt = SYSUTCDATETIME()
@@ -341,7 +360,7 @@ public partial class DatabaseServices
 
                 await using var command = new SqlCommand(updateDescendants, connection, transaction);
                 command.Parameters.AddWithValue("@NewPath", newPath);
-                command.Parameters.AddWithValue("@OldPath", item.Path);
+                command.Parameters.AddWithValue("@OldPath", oldPath);
                 command.Parameters.AddWithValue("@GUID", item.Guid);
                 command.Parameters.AddWithValue("@UserId", userId);
                 await command.ExecuteNonQueryAsync();
@@ -608,6 +627,93 @@ public partial class DatabaseServices
         command.Parameters.AddWithValue("@UserId", userId);
         await command.ExecuteNonQueryAsync();
     }
+
+
+
+    // How many files and folders the user has, the recycle bin included (counted from the UserId index)
+    public Task<int> CountItemsAsync(string userId) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            await using var command = new SqlCommand("SELECT COUNT(*) FROM Files WHERE UserId = @UserId", connection);
+            command.Parameters.AddWithValue("@UserId", userId);
+            return (int)(await command.ExecuteScalarAsync() ?? 0);
+        });
+
+    // The folder and every folder above it (at most `maxLevels` of them)
+    public Task<HashSet<string>> GetSelfAndAncestorsAsync(string guid, string userId, int maxLevels) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            const string query = @"
+                WITH Up AS (
+                    SELECT GUID, ParentId, 1 AS Level FROM Files WHERE GUID = @GUID AND UserId = @UserId
+                    UNION ALL
+                    SELECT f.GUID, f.ParentId, u.Level + 1 FROM Files f
+                    INNER JOIN Up u ON f.GUID = u.ParentId
+                    WHERE f.UserId = @UserId AND u.Level < @MaxLevels
+                )
+                SELECT GUID FROM Up OPTION (MAXRECURSION 200);";
+
+            await using var command = new SqlCommand(query, connection);
+            command.Parameters.AddWithValue("@GUID", guid);
+            command.Parameters.AddWithValue("@UserId", userId);
+            command.Parameters.AddWithValue("@MaxLevels", maxLevels);
+
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                ids.Add(reader.GetString(0));
+            return ids;
+        });
+
+    // What a shared folder's page shows: the bytes of every file below it, and the first `maxEntries`
+    // items below it by relative path, ordered like StringComparer.OrdinalIgnoreCase (upper-cased,
+    // then by code unit). `folderPath` is the folder's own path.
+    public Task<(long size, List<SharedEntry> entries)> GetFolderListingAsync(
+        string guid, string userId, string folderPath, int maxEntries) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            const string query = @"
+                WITH Tree AS (
+                    SELECT GUID, 0 AS Depth FROM Files WHERE GUID = @GUID AND UserId = @UserId AND DeletedAt IS NULL
+                    UNION ALL
+                    SELECT f.GUID, t.Depth + 1 FROM Files f
+                    INNER JOIN Tree t ON f.ParentId = t.GUID
+                    WHERE f.UserId = @UserId AND f.DeletedAt IS NULL
+                ),
+                Items AS (
+                    SELECT SUBSTRING(f.FilePath COLLATE Latin1_General_100_BIN2, @Start, 2147483647) AS RelativePath,
+                           f.isDirectory, CASE WHEN f.isDirectory = 1 THEN CAST(0 AS BIGINT) ELSE f.Size END AS Size, t.Depth
+                    FROM Files f INNER JOIN Tree t ON f.GUID = t.GUID
+                    WHERE t.Depth > 0
+                )
+                SELECT TOP (@Max) RelativePath, isDirectory, Size, SUM(Size) OVER () AS Total FROM Items
+                ORDER BY UPPER(RelativePath COLLATE Latin1_General_100_CI_AS) COLLATE Latin1_General_100_BIN2, Depth;";
+
+            await using var command = new SqlCommand(query, connection);
+            command.Parameters.AddWithValue("@GUID", guid);
+            command.Parameters.AddWithValue("@UserId", userId);
+            command.Parameters.AddWithValue("@Start", folderPath.Length + 2); // past the "/"
+            command.Parameters.AddWithValue("@Max", maxEntries);
+
+            long size = 0;
+            var entries = new List<SharedEntry>();
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                entries.Add(new SharedEntry(reader.GetString(0), reader.GetInt64(2), reader.GetBoolean(1)));
+                size = reader.GetInt64(3);
+            }
+            return (size, entries);
+        });
 
 
 

@@ -214,8 +214,11 @@ memory, so a restart clears them.
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
 | Zip downloads running at once per signed-in account | 2 | `user-zip` (`PermitLimit` only) |
 | Folder nesting | 90 levels | not configurable |
+| Length of a path (folders and name together). Longer ones from before this limit still work, and can be moved, renamed or restored as long as they get no longer; they can't be copied without shortening | 1,024 characters | not configurable |
+| Copies running at once per signed-in account | 1 | `user-copy` (`PermitLimit` only) |
 | Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
+| Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
 
 "The address the account last signed in from" is matched like the other per-address limits (an IPv6
 address on its /64), so someone guessing from elsewhere can't lock the owner out. It relies on the

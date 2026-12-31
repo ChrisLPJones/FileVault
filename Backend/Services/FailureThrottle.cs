@@ -106,8 +106,8 @@ public sealed class FailureThrottle(IConfiguration config, TimeProvider clock)
         $"{(int)bucket}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))}";
 }
 
-// How many downloads each key may have running at once
-public abstract class DownloadSlots(IConfiguration config, string setting)
+// How many of one kind of long operation each key may have running at once
+public abstract class DownloadSlots(IConfiguration config, string setting, int defaultLimit = DownloadSlots.DefaultLimit)
 {
     public const int DefaultLimit = 2;
 
@@ -117,7 +117,7 @@ public abstract class DownloadSlots(IConfiguration config, string setting)
     // A slot to dispose when the download ends, or null when the key already has the limit running
     public IDisposable? TryEnter(string key)
     {
-        var limit = config.GetValue(setting, DefaultLimit);
+        var limit = config.GetValue(setting, defaultLimit);
         lock (_lock)
         {
             var active = _active.GetValueOrDefault(key);
@@ -156,3 +156,7 @@ public sealed class ShareZipLimiter(IConfiguration config) : DownloadSlots(confi
 
 // Zip downloads by signed-in users, per account (RateLimiting:user-zip:PermitLimit, default 2)
 public sealed class UserZipLimiter(IConfiguration config) : DownloadSlots(config, "RateLimiting:user-zip:PermitLimit");
+
+// Copies by signed-in users, per account: each is checked against the quota and item limit on its own,
+// so one at a time by default (RateLimiting:user-copy:PermitLimit)
+public sealed class UserCopyLimiter(IConfiguration config) : DownloadSlots(config, "RateLimiting:user-copy:PermitLimit", 1);

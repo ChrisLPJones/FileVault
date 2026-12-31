@@ -34,7 +34,7 @@ public static class SignupRateLimit
     public static void Validate(IConfiguration config, bool hosted)
     {
         // Every policy that reads RateLimiting:*, not just sign-ups
-        List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "site", "email",
+        List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "user-copy", "site", "email",
             "signin-failures", "2fa-failures", "confirm-failures", "address-email",
             "signin-known-failures", "2fa-known-failures"];
         if (hosted)
