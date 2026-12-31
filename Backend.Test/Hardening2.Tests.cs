@@ -669,6 +669,96 @@ namespace Backend.Test
         }
     }
 
+    // Restoring or moving a folder together with something inside it: every path below must follow
+    public class NestedRelocationTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
+    {
+        private static async Task<string> BinAsync(HttpClient client, string id)
+        {
+            (await client.DeleteAsync($"/delete/{id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+            return id;
+        }
+
+        private static async Task RestoreAsync(HttpClient client, params string[] ids)
+        {
+            var response = await client.PostAsJsonAsync("/trash/restore", new { ids });
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        }
+
+        // Every path apart from the starter folders
+        private static async Task<List<string>> PathsAsync(HttpClient client) =>
+            (await ListFilesAsync(client)).Select(f => f.GetProperty("path").GetString()!)
+                .Where(p => !FileServices.DefaultFolderNames.Contains(p.TrimStart('/'))).Order(StringComparer.Ordinal).ToList();
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Restore_AFolderAndOneBinnedFromInsideIt_KeepsEveryPath(bool outerFirst)
+        {
+            var client = await NewUserAsync();
+            var y = await CreateFolderAsync(client, "Y");
+            var x = await CreateFolderAsync(client, "X", y);
+            var sub = await CreateFolderAsync(client, "sub", x);
+            await UploadFileAsync(client, "child.txt", "abc", sub);
+            await BinAsync(client, x);
+            await BinAsync(client, y);
+            await CreateFolderAsync(client, "Y"); // the name is taken
+
+            await RestoreAsync(client, outerFirst ? [y, x] : [x, y]);
+
+            // Inner first: its folder is still in the bin, so it goes to the root
+            var inner = outerFirst ? "/Y (1)/X" : "/X";
+            (await PathsAsync(client)).Should().BeEquivalentTo(
+                ["/Y", "/Y (1)", inner, $"{inner}/sub", $"{inner}/sub/child.txt"]);
+        }
+
+        [Fact]
+        public async Task Restore_GoesToTheRoot_WhenTheReturnedFolderWouldMakeThePathTooLong()
+        {
+            var client = await NewUserAsync();
+            var y = await CreateFolderAsync(client, "Y");
+            var x = await CreateFolderAsync(client, "X", y);
+            var deepest = x;
+            foreach (var letter in "abc")
+                deepest = await CreateFolderAsync(client, new string(letter, 250), deepest);
+            await CreateFolderAsync(client, new string('d', 250), deepest);
+            await UploadFileAsync(client, "fifteen-chars.t", "abc", // the whole path is 1024 characters
+                (await ListFilesAsync(client)).Where(f => f.GetProperty("name").GetString() == new string('d', 250)).Select(Id).Single());
+            await BinAsync(client, x);
+            await CreateFolderAsync(client, "X", y); // takes the name inside Y
+            await BinAsync(client, y);
+
+            // Y comes back first, so X could only return to it as "X (1)": four characters too long
+            await RestoreAsync(client, y, x);
+
+            var paths = await PathsAsync(client);
+            var chain = $"{new string('a', 250)}/{new string('b', 250)}/{new string('c', 250)}/{new string('d', 250)}";
+            // /Y with the new X in it, and the restored X with everything below it at the root
+            paths.Should().Contain(["/X", "/Y", "/Y/X", $"/X/{chain}/fifteen-chars.t"]).And.HaveCount(8);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Move_AFolderTogetherWithOneInsideIt_KeepsEveryPath(bool outerFirst)
+        {
+            var client = await NewUserAsync();
+            var f = await CreateFolderAsync(client, "F");
+            var n = await CreateFolderAsync(client, "nested", f);
+            var sub = await CreateFolderAsync(client, "sub", n);
+            await UploadFileAsync(client, "child.txt", "abc", sub);
+            await UploadFileAsync(client, "own.txt", "abc", f);
+            var target = await CreateFolderAsync(client, "a-longer-target");
+
+            var response = await client.PutAsJsonAsync("/move",
+                new { sourceIds = outerFirst ? new[] { f, n } : [n, f], destinationId = target });
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            (await PathsAsync(client)).Should().BeEquivalentTo(
+                ["/a-longer-target", "/a-longer-target/F", "/a-longer-target/F/own.txt", "/a-longer-target/nested",
+                    "/a-longer-target/nested/sub", "/a-longer-target/nested/sub/child.txt"]);
+        }
+    }
+
     public class UploadAndFolderLimitTests(WebApplicationFactory<Program> factory) : HardeningTestBase(factory)
     {
         [Theory]

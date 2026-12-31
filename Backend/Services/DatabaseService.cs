@@ -311,6 +311,22 @@ public partial class DatabaseServices
 
         try
         {
+            // The old path comes from the row, locked until the commit, not from the caller: moving or
+            // renaming a folder above it since the caller read the item will have changed it
+            string? oldPath;
+            await using (var command = new SqlCommand(
+                "SELECT FilePath FROM Files WITH (UPDLOCK, ROWLOCK) WHERE GUID = @GUID AND UserId = @UserId", connection, transaction))
+            {
+                command.Parameters.AddWithValue("@GUID", item.Guid);
+                command.Parameters.AddWithValue("@UserId", userId);
+                oldPath = await command.ExecuteScalarAsync() as string;
+            }
+            if (oldPath == null) // deleted meanwhile
+            {
+                await transaction.RollbackAsync();
+                return;
+            }
+
             const string updateItem = @"
                 UPDATE Files
                 SET FileName = @Name, FilePath = @Path, ParentId = @ParentId, UpdatedAt = SYSUTCDATETIME()
@@ -344,7 +360,7 @@ public partial class DatabaseServices
 
                 await using var command = new SqlCommand(updateDescendants, connection, transaction);
                 command.Parameters.AddWithValue("@NewPath", newPath);
-                command.Parameters.AddWithValue("@OldPath", item.Path);
+                command.Parameters.AddWithValue("@OldPath", oldPath);
                 command.Parameters.AddWithValue("@GUID", item.Guid);
                 command.Parameters.AddWithValue("@UserId", userId);
                 await command.ExecuteNonQueryAsync();

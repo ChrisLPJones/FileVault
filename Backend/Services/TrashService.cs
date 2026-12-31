@@ -46,7 +46,7 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
             return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         // Check everything before changing anything
-        var entries = new List<(FileRecord Entry, int LongestPath)>();
+        var entries = new List<string>();
         var takenForCheck = new Dictionary<string, HashSet<string>>();
         foreach (var id in RequestLimits.DistinctIds(ids))
         {
@@ -60,16 +60,22 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
             var name = await FreeNameAsync(entry, folder?._id, takenForCheck, db, userId);
             if (PathErrorFor(entry, longest, folder?.Path, name) is { } pathError)
                 return pathError;
-            entries.Add((entry, longest));
+            entries.Add(entry.Guid);
         }
 
         // Names already used per destination folder, including ones given out in this request
         var takenByFolder = new Dictionary<string, HashSet<string>>();
 
+        var restored = 0;
         try
         {
-            foreach (var (entry, longest) in entries)
+            foreach (var id in entries)
             {
+                // Read again: restoring an entry above this one has rewritten its path
+                var entry = await db.GetTrashEntryAsync(id, userId);
+                if (entry == null) // restored or deleted by another request meanwhile
+                    continue;
+                var longest = (await db.GetTreeShapeAsync(id, userId)).LongestPath;
                 var parent = entry.ParentId == null ? null : await db.GetFolderById(entry.ParentId, userId);
                 var name = await FreeNameAsync(entry, parent?._id, takenByFolder, db, userId);
                 // The original folder can have come back under a longer path earlier in this request,
@@ -82,9 +88,10 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
                 }
 
                 await db.RestoreFromTrashAsync(entry, parent?._id, name, $"{parent?.Path ?? ""}/{name}", userId);
+                restored++;
             }
 
-            return new HttpReturnResult(true, $"Restored {entries.Count} item(s)");
+            return new HttpReturnResult(true, $"Restored {restored} item(s)");
         }
         catch (Exception ex)
         {

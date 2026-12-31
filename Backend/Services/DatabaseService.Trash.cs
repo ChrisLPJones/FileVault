@@ -102,8 +102,12 @@ public partial class DatabaseServices
         {
             const string query = @"
                 -- Lock the bin entry first so the lock order is always root, then descendants, whatever the
-                -- query plan; this avoids crossing locks with other tree updates
-                SELECT 1 FROM Files WITH (UPDLOCK, ROWLOCK) WHERE GUID = @GUID AND UserId = @UserId;
+                -- query plan; this avoids crossing locks with other tree updates.
+                -- The old path comes from the row, not from the caller: restoring a folder above it
+                -- since the caller read the entry will have changed it
+                DECLARE @OldPath NVARCHAR(MAX);
+                SELECT @OldPath = FilePath FROM Files WITH (UPDLOCK, ROWLOCK) WHERE GUID = @GUID AND UserId = @UserId;
+                IF @OldPath IS NULL RETURN; -- deleted meanwhile
 
                 WITH Tree AS (
                     SELECT GUID FROM Files WHERE ParentId = @GUID AND UserId = @UserId
@@ -129,7 +133,6 @@ public partial class DatabaseServices
             command.Parameters.AddWithValue("@UserId", userId);
             command.Parameters.AddWithValue("@Name", name);
             command.Parameters.AddWithValue("@NewPath", path);
-            command.Parameters.AddWithValue("@OldPath", entry.Path);
             command.Parameters.AddWithValue("@ParentId", (object?)parentId ?? DBNull.Value);
             await command.ExecuteNonQueryAsync();
 
