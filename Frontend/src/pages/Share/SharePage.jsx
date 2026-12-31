@@ -20,6 +20,8 @@ function SharePage() {
     const [unlocking, setUnlocking] = useState(false);
     const [unlockError, setUnlockError] = useState(null);
     const [downloadStarted, setDownloadStarted] = useState(false);
+    const [downloadFailed, setDownloadFailed] = useState(false);
+    const submittedRef = useRef(false);
     const formRef = useRef(null);
 
     useEffect(() => {
@@ -59,8 +61,16 @@ function SharePage() {
 
     // A plain form post into a hidden frame: the browser streams the file straight to disk
     const handleDownload = () => {
-        formRef.current?.submit();
+        submittedRef.current = true;
+        setDownloadFailed(false);
         setDownloadStarted(true);
+        formRef.current?.submit();
+    };
+
+    // A download doesn't load anything into the frame; an error answer does (even though the API
+    // doesn't let it be shown there), so a load after submitting means it didn't start
+    const handleFrameLoad = () => {
+        if (submittedRef.current) setDownloadFailed(true);
     };
 
     const renderBody = () => {
@@ -143,13 +153,22 @@ function SharePage() {
                 <form ref={formRef} method="post" action={shareDownloadUrl(token)} target="share-download-frame">
                     <input type="hidden" name="password" value={password} />
                 </form>
-                <iframe name="share-download-frame" title="Download" className="share-download-frame" />
+                <iframe
+                    name="share-download-frame"
+                    title="Download"
+                    className="share-download-frame"
+                    onLoad={handleFrameLoad}
+                />
 
                 <button type="button" className="auth-button" onClick={handleDownload}>
                     {details.isDirectory ? "Download as zip" : "Download"}
                 </button>
 
-                {downloadStarted && (
+                {downloadFailed ? (
+                    <div className="auth-alert danger" role="alert">
+                        The download couldn't start. Please wait a moment and try again, or reload the page.
+                    </div>
+                ) : downloadStarted && (
                     <div className="auth-alert success" role="status">Your download should start in a moment.</div>
                 )}
 

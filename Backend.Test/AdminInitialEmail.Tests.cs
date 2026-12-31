@@ -166,7 +166,7 @@ namespace Backend.Test
 
             // The squatter can't log in (unconfirmed), and the real owner's sign-up changes nothing (it answers
             // like any other, so it doesn't reveal the account)...
-            (await LoginAsync(api, Owner, SquatterPassword)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            (await LoginAsync(api, Owner, SquatterPassword)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
             var register = await api.CreateClient().PostAsJsonAsync("/user/register",
                 new UserModel { FirstName = "Real", LastName = "Owner", Email = Owner, Password = OwnerPassword });
             register.StatusCode.Should().Be(HttpStatusCode.OK);

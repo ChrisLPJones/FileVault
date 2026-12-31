@@ -348,6 +348,10 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             trees.Add(tree);
         }
 
+        // A selected item that is inside another selected folder is already in the zip with that folder
+        var inside = trees.SelectMany(t => t.Skip(1)).Select(t => t.Guid).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        trees.RemoveAll(t => inside.Contains(t[0].Guid));
+
         foreach (var item in trees.SelectMany(t => t).Where(t => !t.IsDirectory))
         {
             try

@@ -21,6 +21,17 @@ const saveBlob = (blob, fileName) => {
     URL.revokeObjectURL(downloadUrl);
 };
 
+// A refused blob request has its JSON error (e.g. too many downloads at once) as a Blob too: read
+// it back so the message can be shown
+const readBlobError = async (err) => {
+    if (!(err.response?.data instanceof Blob)) return;
+    try {
+        err.response.data = JSON.parse(await err.response.data.text());
+    } catch {
+        // Not JSON: keep what came
+    }
+};
+
 // One file downloads as-is; several items or any folder download as a single zip
 export const downloadFile = async (files) => {
     if (files.length === 0) return;
@@ -30,11 +41,17 @@ export const downloadFile = async (files) => {
         return;
     }
 
-    const response = await api.post(
-        "/download/zip",
-        { ids: files.map((file) => file._id) },
-        { responseType: "blob" }
-    );
+    let response;
+    try {
+        response = await api.post(
+            "/download/zip",
+            { ids: files.map((file) => file._id) },
+            { responseType: "blob" }
+        );
+    } catch (err) {
+        await readBlobError(err);
+        throw err;
+    }
     const zipName =
         files.length === 1 ? `${files[0].name}.zip` : "FileVault.zip";
     saveBlob(response.data, zipName);

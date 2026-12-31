@@ -16,7 +16,9 @@ function Login() {
     const [errors, setErrors] = useState({});
     const [loginError, setLoginError] = useState(null);
     const [submitting, setSubmitting] = useState(false);
-    const [unverifiedEmail, setUnverifiedEmail] = useState(null);
+    // The address of the last refused sign-in: an unconfirmed address is refused like a wrong password,
+    // so every refusal offers to send the confirmation email again
+    const [failedEmail, setFailedEmail] = useState(null);
     const [suspended, setSuspended] = useState(false); // right password, but an administrator suspended the account
     const [resendStatus, setResendStatus] = useState(null); // null | "sending" | message
     // Set when the password was right but two-factor authentication needs a code
@@ -45,7 +47,7 @@ function Login() {
         event.preventDefault();
         setRegMessageDismissed(true);
         setLoginError(null);
-        setUnverifiedEmail(null);
+        setFailedEmail(null);
         setResendStatus(null);
         setSuspended(false);
 
@@ -67,8 +69,7 @@ function Login() {
                 navigate(returnPathAfterLogin(location.state), { replace: true });
                 return;
             }
-            // Right password, but the address hasn't been confirmed yet: offer to resend the link
-            setUnverifiedEmail(response.data?.emailNotVerified ? identifier.trim() : null);
+            setFailedEmail(response.status === 401 ? identifier.trim() : null);
             setSuspended(response.data?.suspended === true);
             // e.g. "Invalid email or password" or the rate-limit message
             setLoginError(response.data?.error || "Login failed");
@@ -81,7 +82,7 @@ function Login() {
     const handleResend = async () => {
         setResendStatus("sending");
         try {
-            setResendStatus((await resendVerificationByEmailAPI(unverifiedEmail)).success);
+            setResendStatus((await resendVerificationByEmailAPI(failedEmail)).success);
         } catch (err) {
             setResendStatus(getErrorMessage(err, "Could not send the email. Please try again."));
         }
@@ -151,16 +152,8 @@ function Login() {
                     </button>
 
                     {loginError && (
-                        <div
-                            className={unverifiedEmail ? "auth-alert neutral" : "auth-alert danger"}
-                            role={unverifiedEmail ? "status" : "alert"}
-                        >
+                        <div className="auth-alert danger" role="alert">
                             {loginError}
-                            {unverifiedEmail && (
-                                <p className="auth-alert-detail">
-                                    Open the link we emailed to {unverifiedEmail}, then log in.
-                                </p>
-                            )}
                             {suspended && (
                                 <p className="auth-alert-detail">
                                     Your files are kept. Contact an administrator to get access back.
@@ -168,19 +161,22 @@ function Login() {
                             )}
                         </div>
                     )}
-                    {unverifiedEmail && (
-                        resendStatus && resendStatus !== "sending" ? (
-                            <div className="auth-alert success" role="status">{resendStatus}</div>
-                        ) : (
-                            <button
-                                type="button"
-                                className="auth-secondary-button"
-                                disabled={resendStatus === "sending"}
-                                onClick={handleResend}
-                            >
-                                {resendStatus === "sending" ? "Sending…" : "Resend confirmation email"}
-                            </button>
-                        )
+                    {failedEmail && (
+                        <>
+                            <div className="auth-alert neutral">Just signed up? Confirm your email first.</div>
+                            {resendStatus && resendStatus !== "sending" ? (
+                                <div className="auth-alert success" role="status">{resendStatus}</div>
+                            ) : (
+                                <button
+                                    type="button"
+                                    className="auth-secondary-button"
+                                    disabled={resendStatus === "sending"}
+                                    onClick={handleResend}
+                                >
+                                    {resendStatus === "sending" ? "Sending…" : "Resend confirmation email"}
+                                </button>
+                            )}
+                        </>
                     )}
                 </form>
 

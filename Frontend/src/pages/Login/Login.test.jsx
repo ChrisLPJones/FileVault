@@ -4,10 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Login from "./Login";
 import { login } from "../../services/Auth";
+import { resendVerificationByEmailAPI } from "../../api/accountEmailAPI";
 import { getToken, hasSessionHint } from "../../utils/auth";
 import { makeToken } from "../../test/tokens";
 
 vi.mock("../../services/Auth", () => ({ login: vi.fn() }));
+vi.mock("../../api/accountEmailAPI", () => ({ resendVerificationByEmailAPI: vi.fn() }));
 // The server status banner polls the API; not part of these tests
 vi.mock("../../components/ServerStatus", () => ({ default: () => null }));
 vi.mock("./TwoFactorStep", () => ({
@@ -161,18 +163,30 @@ describe("Login form", () => {
         expect(hasSessionHint()).toBe(false);
     });
 
-    it("shows an unconfirmed email in the neutral style, not as an error", async () => {
-        login.mockResolvedValue({ status: 403, data: { error: "Email not confirmed", emailNotVerified: true } });
+    it("offers to resend the confirmation email after any refused sign-in", async () => {
+        login.mockResolvedValue({ status: 401, data: { error: "Invalid email or password" } });
+        resendVerificationByEmailAPI.mockResolvedValue({ success: "Sent, if the account needs it" });
+        renderLogin();
+        await userEvent.type(email(), " alex@example.com ");
+        await userEvent.type(password(), "Passw0rd");
+        await submit();
+
+        expect(await screen.findByText("Just signed up? Confirm your email first.")).toHaveClass("neutral");
+        await userEvent.click(screen.getByRole("button", { name: "Resend confirmation email" }));
+
+        expect(resendVerificationByEmailAPI).toHaveBeenCalledWith("alex@example.com");
+        expect(await screen.findByRole("status")).toHaveTextContent("Sent, if the account needs it");
+    });
+
+    it("doesn't offer it when the sign-in was not tried", async () => {
+        login.mockResolvedValue({ status: 429, data: { error: "Too many attempts. Please try again later." } });
         renderLogin();
         await userEvent.type(email(), "alex@example.com");
         await userEvent.type(password(), "Passw0rd");
         await submit();
 
-        const note = await screen.findByRole("status");
-        expect(note).toHaveTextContent("Email not confirmed");
-        expect(note).toHaveClass("neutral");
-        expect(note).not.toHaveClass("danger");
-        expect(screen.queryByRole("alert")).toBeNull();
+        expect(await screen.findByRole("alert")).toHaveTextContent("Too many attempts");
+        expect(screen.queryByRole("button", { name: "Resend confirmation email" })).toBeNull();
     });
 
     it("says when the server can't be reached", async () => {

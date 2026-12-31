@@ -166,6 +166,7 @@ namespace Backend
             builder.Services.AddSingleton<SecurityEventLog>();
             builder.Services.AddSingleton<FailureThrottle>();
             builder.Services.AddSingleton<ShareZipLimiter>();
+            builder.Services.AddSingleton<UserZipLimiter>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();

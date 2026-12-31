@@ -587,8 +587,7 @@ namespace Backend.Test
 
             var login = await Anonymous(factory).PostAsJsonAsync("/user/login", new LoginModel { Email = email, Password = Password });
 
-            login.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-            (await ReadJsonAsync(login)).GetProperty("emailNotVerified").GetBoolean().Should().BeTrue();
+            login.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         }
     }
 

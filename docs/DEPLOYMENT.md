@@ -205,16 +205,25 @@ memory, so a restart clears them.
 
 | Limit | Default | Settings (`RateLimiting:<name>:PermitLimit` / `:WindowSeconds`) |
 |---|---|---|
-| Wrong passwords for one email address at sign-in, whether or not it has an account. Not applied to the address the account last signed in from | 50 per hour | `signin-failures` |
-| Wrong two-factor codes at sign-in for one account, with the same exception | 20 per hour | `2fa-failures` |
+| Wrong passwords for one email address at sign-in, whether or not it has an account. The right password of an account whose email isn't confirmed counts too | 50 per hour | `signin-failures` |
+| The same from the address the account last signed in from, counted apart for each account and address | 200 per hour | `signin-known-failures` |
+| Wrong two-factor codes at sign-in for one account | 20 per hour | `2fa-failures` |
+| The same from the address the account last signed in from | 50 per hour | `2fa-known-failures` |
 | Wrong password (or authenticator code) while signed in, per account: change password or email, two-factor settings, delete account. Passwords and codes are counted separately | 10 per 15 minutes | `confirm-failures` |
-| Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up"). Extra ones are silently not sent | 5 per hour | `address-email` |
+| Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up", email-change link or "someone tried to use your address"). Extra ones are silently not sent | 5 per hour | `address-email` |
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
+| Zip downloads running at once per signed-in account | 2 | `user-zip` (`PermitLimit` only) |
 | Folder nesting | 90 levels | not configurable |
 
-The exception for the last sign-in address relies on the API seeing real client addresses
-(`BEHIND_HTTPS_PROXY=true`, section 1). If every visitor appears to come from the proxy's address,
-the exception applies to everyone and the two sign-in limits have no effect.
+"The address the account last signed in from" is matched like the other per-address limits (an IPv6
+address on its /64), so someone guessing from elsewhere can't lock the owner out. It relies on the
+API seeing real client addresses (`BEHIND_HTTPS_PROXY=true`, section 1). If every visitor appears to
+come from the proxy's address, everyone gets the higher limits instead of the ordinary ones. A new
+password (changed, reset or set by an administrator) clears the account's sign-in and code counts.
+
+Sign-up, sign-in and changing the email address answer the same whether or not an address already
+has an account: its owner is told by email instead. With no mail server (self-hosted without
+`SMTP_HOST`) those notices only appear in the API's log, so the owner won't see them.
 
 **Database login.** The API does not connect as `sa`. On every `docker compose up` the `db-init`
 container, which does have the `sa` password, runs `init.sql` and then `Backend/Docker/db/app-login.sql`,
@@ -708,7 +717,9 @@ In hosted mode:
   Staying signed in and using the app counts as use. Administrator, permanent and suspended
   accounts are never removed (mark an account permanent on the Admin page).
 - 7 days before the removal a warning email is sent, only to an address that was confirmed.
-  If the warning can't be sent, it is tried again at the next run and the account is not removed.
+  An account counts as warned only once the mail server has accepted the email. If it can't be sent
+  (or the API stops mid-run), it is tried again at the next run and the account is not removed; at
+  worst the same warning arrives twice.
   A user who signs in again before then
   keeps the account. Unsuspending an account, or removing its permanent mark,
   restarts its clock.
@@ -730,7 +741,8 @@ In hosted mode:
   links would be written to the log, where anyone who can read it could use them. The server is not
   contacted at start, so an outage of the mail server does not stop a restart (emails that fail to
   send are logged by subject only).
-- A new account must confirm its email before it can sign in (this is the case in both modes), and
+- A new account must confirm its email before it can sign in (this is the case in both modes; until
+  then sign-in answers as for a wrong password and offers to send the confirmation email again), and
   creating a share link also checks that the address is confirmed. Unconfirmed accounts are removed
   by the inactivity job like any other unused account.
 

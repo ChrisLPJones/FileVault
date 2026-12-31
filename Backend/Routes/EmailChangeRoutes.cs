@@ -18,12 +18,17 @@ namespace Backend.Routes
         // them). The check and the storing are one step, so parallel requests can't all pass it.
         // Returns the expiry, or the 429 result.
         private static async Task<(DateTime? Expires, IResult? Limited)> TrySendConfirmationAsync(
-            Backend.Models.UserModel account, string email, DatabaseServices db, AccountEmailService emails, IConfiguration config)
+            Backend.Models.UserModel account, string email, DatabaseServices db, AccountEmailService emails,
+            FailureThrottle throttle, IConfiguration config)
         {
             var maxPerDay = config.GetValue("EmailChange:MaxPerDay", 5);
             var cooldown = TimeSpan.FromSeconds(config.GetValue("EmailChange:ResendCooldownSeconds", 60));
 
-            var (outcome, expires) = await emails.TrySendEmailChangeConfirmationAsync(account, email, db, maxPerDay, cooldown);
+            // Only real accounts count; other people's pending addresses are not stored anywhere that conflicts.
+            // A taken address is not refused: the answer and the pending change look the same as for a free one.
+            var taken = await db.FindAccountConflictAsync(email, account.Id.ToString()) != null;
+            var (outcome, expires) = await emails.TrySendEmailChangeConfirmationAsync(account, email, db, maxPerDay, cooldown, taken,
+                () => throttle.TryAcquire(ThrottleBucket.AddressEmail, $"change:{FailureThrottle.NormaliseEmail(email)}", out _));
             return outcome switch
             {
                 DatabaseServices.EmailChangeStoreOutcome.DailyLimit => (null,
@@ -46,6 +51,7 @@ namespace Backend.Routes
                 ChangeEmailRequest request,
                 DatabaseServices db,
                 AccountEmailService emails,
+                FailureThrottle throttle,
                 IConfiguration config) =>
             {
                 var userId = user.GetUserId();
@@ -65,16 +71,11 @@ namespace Backend.Routes
                 if (string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase))
                     return Results.BadRequest(new { error = "That's already your email address" });
 
-                // Only real accounts count; other people's pending addresses are not stored anywhere that conflicts
-                var conflict = await db.FindAccountConflictAsync(email, userId);
-                if (conflict != null)
-                    return Results.Conflict(new { error = conflict });
-
                 // Asking again for the address already pending just sends its link again
                 var pending = await db.GetPendingEmailAsync(userId);
                 var again = pending != null && string.Equals(pending.Email, email, StringComparison.OrdinalIgnoreCase);
 
-                var (expires, limited) = await TrySendConfirmationAsync(account, email, db, emails, config);
+                var (expires, limited) = await TrySendConfirmationAsync(account, email, db, emails, throttle, config);
                 if (limited != null)
                     return limited;
                 if (!again && await db.IsEmailVerifiedAsync(userId))
@@ -87,7 +88,6 @@ namespace Backend.Routes
                     "its emailed link is confirmed with POST /user/email/confirm; until then the current address stays the login")
                 .Produces<EmailChangeRequestedResponse>()
                 .Produces<ErrorResponse>(400)
-                .Produces<ErrorResponse>(409)
                 .Produces<ErrorResponse>(429).RequireAuthorization().RequireRateLimiting("email");
 
             // Sends the pending address its link again
@@ -95,6 +95,7 @@ namespace Backend.Routes
                 ClaimsPrincipal user,
                 DatabaseServices db,
                 AccountEmailService emails,
+                FailureThrottle throttle,
                 IConfiguration config) =>
             {
                 var userId = user.GetUserId();
@@ -106,11 +107,7 @@ namespace Backend.Routes
                 if (pending == null)
                     return Results.BadRequest(new { error = "There is no email change waiting to be confirmed" });
 
-                var conflict = await db.FindAccountConflictAsync(pending.Email, userId);
-                if (conflict != null)
-                    return Results.Conflict(new { error = conflict });
-
-                var (expires, limited) = await TrySendConfirmationAsync(account, pending.Email, db, emails, config);
+                var (expires, limited) = await TrySendConfirmationAsync(account, pending.Email, db, emails, throttle, config);
                 if (limited != null)
                     return limited;
                 return Results.Ok(new EmailChangeRequestedResponse($"We've sent a new confirmation link to {pending.Email}", pending.Email, expires!.Value));
@@ -119,7 +116,6 @@ namespace Backend.Routes
                 .WithSummary("Send the confirmation link for the pending email change again")
                 .Produces<EmailChangeRequestedResponse>()
                 .Produces<ErrorResponse>(400)
-                .Produces<ErrorResponse>(409)
                 .Produces<ErrorResponse>(429).RequireAuthorization().RequireRateLimiting("email");
 
             // Drops the pending change; its links stop working

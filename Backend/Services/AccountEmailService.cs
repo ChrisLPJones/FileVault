@@ -74,25 +74,33 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
             "this email; your password hasn't changed."));
     }
 
-    // Email the NEW address a link to confirm it for this account. Sent to an address the requester
-    // typed, so it carries no user-controlled text (not even their name). The send limits are checked
-    // and the link stored in one step (see TryStoreEmailChangeTokenAsync); the email is only queued
-    // when stored. Returns the outcome and, when stored, when the link expires.
+    // Store a pending change and email the NEW address. Normally it gets a link to confirm it; when
+    // the address already has an account (addressInUse) its owner gets a notice without a link, and
+    // everything else is the same, so the requester can't tell. The email goes to an address the
+    // requester typed, so it carries no user-controlled text (not even their name). The send limits
+    // are checked and the link stored in one step (see TryStoreEmailChangeTokenAsync); mayEmail is
+    // asked only then, and can hold the email back (too many to that address). Returns the outcome
+    // and, when stored, when the link expires.
     public async Task<(DatabaseServices.EmailChangeStoreOutcome Outcome, DateTime Expires)> TrySendEmailChangeConfirmationAsync(
-        UserModel user, string newEmail, DatabaseServices db, int maxPerDay, TimeSpan cooldown)
+        UserModel user, string newEmail, DatabaseServices db, int maxPerDay, TimeSpan cooldown, bool addressInUse, Func<bool> mayEmail)
     {
         var token = NewToken();
         var expires = DateTime.UtcNow + ChangeLifetime;
         var outcome = await db.TryStoreEmailChangeTokenAsync(user.Id.ToString(), HashToken(token), newEmail, expires,
             DateTime.UtcNow - TimeSpan.FromHours(24), maxPerDay, cooldown);
-        if (outcome != DatabaseServices.EmailChangeStoreOutcome.Stored)
+        if (outcome != DatabaseServices.EmailChangeStoreOutcome.Stored || !mayEmail())
             return (outcome, expires);
 
-        queue.Enqueue(new EmailMessage(newEmail, "Confirm your new FileVault email address",
-            "Someone asked to use this email address for their FileVault account.\n\n" +
-            "If that was you, sign in to FileVault with your current details and open this link to confirm it:\n\n" +
-            $"{FrontendUrl}/confirm-email?token={token}\n\n" +
-            "The link expires in 24 hours. If it wasn't you, ignore this email; nothing will change."));
+        queue.Enqueue(addressInUse
+            ? new EmailMessage(newEmail, "Someone tried to use your email address",
+                "Someone asked to use this email address for another FileVault account. It already belongs to " +
+                "your account, so nothing has changed and there is nothing you need to do.\n\n" +
+                $"{FrontendUrl}/login")
+            : new EmailMessage(newEmail, "Confirm your new FileVault email address",
+                "Someone asked to use this email address for their FileVault account.\n\n" +
+                "If that was you, sign in to FileVault with your current details and open this link to confirm it:\n\n" +
+                $"{FrontendUrl}/confirm-email?token={token}\n\n" +
+                "The link expires in 24 hours. If it wasn't you, ignore this email; nothing will change."));
         return (outcome, expires);
     }
 

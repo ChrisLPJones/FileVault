@@ -492,7 +492,7 @@ namespace Backend.Test
         }
 
         [Fact]
-        public async Task EmailChange_RejectsEmailUsedByAnotherAccount()
+        public async Task EmailChange_ToAnotherAccountsAddress_DoesNotSayItIsTaken()
         {
             var otherClient = NewClient(_factory);
             var otherEmail = NewEmail();
@@ -504,8 +504,7 @@ namespace Backend.Test
 
             var emailTaken = await client.SendAsync(Authed(HttpMethod.Post, "/user/email/change", token,
                 new { email = otherEmail.ToUpperInvariant(), currentPassword = Password }));
-            emailTaken.StatusCode.Should().Be(HttpStatusCode.Conflict);
-            (await emailTaken.Content.ReadAsStringAsync()).Should().Contain("Email already exists");
+            emailTaken.StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
         [Fact]

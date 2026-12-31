@@ -132,17 +132,12 @@ namespace Backend.Test
         {
             var email = NewEmail();
             var client = await NewUserAsync(_app, email);
-            var other = NewEmail();
-            await RegisterOnlyAsync(_app, other);
 
             (await ChangeAsync(client, NewEmail(), "Wr0ngPassword")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
             (await ChangeAsync(client, NewEmail(), null)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
             (await ChangeAsync(client, email.ToUpperInvariant())).StatusCode.Should().Be(HttpStatusCode.BadRequest);
             (await ChangeAsync(client, "not an email")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
             (await ChangeAsync(client, "")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-            var taken = await ChangeAsync(client, other.ToUpperInvariant());
-            taken.StatusCode.Should().Be(HttpStatusCode.Conflict);
-            (await taken.Content.ReadAsStringAsync()).Should().Contain("Email already exists");
             (await ChangeAsync(Anonymous(_app), NewEmail())).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
             (await InfoAsync(client)).TryGetProperty("pendingEmail", out _).Should().BeFalse();

@@ -138,9 +138,16 @@ namespace Backend.Routes
                 [FromBody] ZipDownloadRequest request,
                 FileServices fs,
                 ILoggerFactory loggers,
+                UserZipLimiter zipLimiter,
                 DatabaseServices db) =>
             {
                 http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                var slot = zipLimiter.TryEnter(user.GetUserId());
+                if (slot == null)
+                    return Results.Json(new { error = "You already have zip downloads running. Please wait for one to finish." },
+                        statusCode: 429);
+                http.Response.RegisterForDispose(slot); // given back when the request ends, however it ends
+
                 var zip = await fs.PrepareZipAsync(request?.Ids, db, user.GetUserId());
                 if (!zip.Ok)
                     return Error(zip.Error);
@@ -151,6 +158,7 @@ namespace Backend.Routes
                 .WithSummary("Download files and folders as one zip")
                 .Produces(200, contentType: "application/zip")
                 .Produces<ErrorResponse>(400)
+                .Produces<ErrorResponse>(429)
                 .Produces<ErrorResponse>(404).RequireAuthorization();
 
             // Renames a file or folder

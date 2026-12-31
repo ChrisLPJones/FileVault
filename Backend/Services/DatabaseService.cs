@@ -254,7 +254,7 @@ public partial class DatabaseServices
                     INNER JOIN Tree t ON f.ParentId = t.GUID
                     WHERE f.UserId = @UserId
                 )
-                SELECT ISNULL(MAX(Depth), 1) FROM Tree OPTION (MAXRECURSION 0);", connection);
+                SELECT ISNULL(MAX(Depth), 1) FROM Tree OPTION (MAXRECURSION 200);", connection);
             command.Parameters.AddWithValue("@GUID", guid);
             command.Parameters.AddWithValue("@UserId", userId);
             return Convert.ToInt32(await command.ExecuteScalarAsync());

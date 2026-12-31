@@ -10,7 +10,11 @@ public enum ThrottleBucket
     TwoFactor,       // wrong codes at the second sign-in step, per account
     ConfirmPassword, // wrong current passwords while signed in, per account
     ConfirmCode,     // wrong authenticator codes while signed in, per account
-    AddressEmail     // emails sent to one address, per address and purpose
+    AddressEmail,    // emails sent to one address, per address and purpose
+    // For the address the account last signed in from, keyed on account and address: higher limits,
+    // so strangers can't lock the owner out, but guessing from there is still bounded
+    SignInKnownAddress,
+    TwoFactorKnownAddress
 }
 
 // Counts failed attempts (and emails sent) per key in a fixed window, in memory. Settings are
@@ -34,6 +38,8 @@ public sealed class FailureThrottle(IConfiguration config, TimeProvider clock)
     {
         ThrottleBucket.SignIn => ("signin-failures", 50, 3600),
         ThrottleBucket.TwoFactor => ("2fa-failures", 20, 3600),
+        ThrottleBucket.SignInKnownAddress => ("signin-known-failures", 200, 3600),
+        ThrottleBucket.TwoFactorKnownAddress => ("2fa-known-failures", 50, 3600),
         ThrottleBucket.ConfirmPassword or ThrottleBucket.ConfirmCode => ("confirm-failures", 10, 900),
         _ => ("address-email", 5, 3600),
     };
@@ -100,41 +106,40 @@ public sealed class FailureThrottle(IConfiguration config, TimeProvider clock)
         $"{(int)bucket}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))}";
 }
 
-// How many folder-zip downloads each client address may have running at once on share links
-// (RateLimiting:share-zip:PermitLimit, default 2)
-public sealed class ShareZipLimiter(IConfiguration config)
+// How many downloads each key may have running at once
+public abstract class DownloadSlots(IConfiguration config, string setting)
 {
     public const int DefaultLimit = 2;
 
     private readonly Dictionary<string, int> _active = new();
     private readonly object _lock = new();
 
-    // A slot to dispose when the download ends, or null when the address already has the limit running
-    public IDisposable? TryEnter(string clientKey)
+    // A slot to dispose when the download ends, or null when the key already has the limit running
+    public IDisposable? TryEnter(string key)
     {
-        var limit = config.GetValue("RateLimiting:share-zip:PermitLimit", DefaultLimit);
+        var limit = config.GetValue(setting, DefaultLimit);
         lock (_lock)
         {
-            var active = _active.GetValueOrDefault(clientKey);
+            var active = _active.GetValueOrDefault(key);
             if (active >= limit)
                 return null;
-            _active[clientKey] = active + 1;
+            _active[key] = active + 1;
         }
-        return new Slot(this, clientKey);
+        return new Slot(this, key);
     }
 
-    private void Leave(string clientKey)
+    private void Leave(string key)
     {
         lock (_lock)
         {
-            if (_active.GetValueOrDefault(clientKey) <= 1)
-                _active.Remove(clientKey);
+            if (_active.GetValueOrDefault(key) <= 1)
+                _active.Remove(key);
             else
-                _active[clientKey]--;
+                _active[key]--;
         }
     }
 
-    private sealed class Slot(ShareZipLimiter owner, string key) : IDisposable
+    private sealed class Slot(DownloadSlots owner, string key) : IDisposable
     {
         private int _done;
 
@@ -145,3 +150,9 @@ public sealed class ShareZipLimiter(IConfiguration config)
         }
     }
 }
+
+// Folder-zip downloads on share links, per client address (RateLimiting:share-zip:PermitLimit, default 2)
+public sealed class ShareZipLimiter(IConfiguration config) : DownloadSlots(config, "RateLimiting:share-zip:PermitLimit");
+
+// Zip downloads by signed-in users, per account (RateLimiting:user-zip:PermitLimit, default 2)
+public sealed class UserZipLimiter(IConfiguration config) : DownloadSlots(config, "RateLimiting:user-zip:PermitLimit");

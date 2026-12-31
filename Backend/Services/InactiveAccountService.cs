@@ -5,10 +5,11 @@ namespace Backend.Services;
 // Administrator, permanent and suspended accounts are skipped.
 //
 // Two phases per run:
-//  1. Warn: accounts inactive for InactiveDays - WarningDays are marked warned in one statement
-//     and, if email is set up, a confirmed address is emailed. An address that was never confirmed
-//     is not mailed (it could be anyone's). The email is sent there and then; if that fails the
-//     mark is cleared, so the account is warned again next run and never removed unwarned.
+//  1. Warn: accounts inactive for InactiveDays - WarningDays are picked and, if email is set up,
+//     a confirmed address is emailed. An account is marked warned only after the mail server took
+//     its message, so a failure, a shutdown or a database error at any point leaves it unmarked and
+//     never removed unwarned (at worst the email is sent twice). An address that was never confirmed
+//     is not mailed (it could be anyone's): those accounts are marked straight away.
 //  2. Remove: accounts inactive for InactiveDays that were warned at least WarningDays ago, so
 //     everyone gets at least WarningDays of notice, even on the day hosted mode is first turned on.
 //     Each is checked again inside the delete transaction, so someone who signed in meanwhile is
@@ -56,42 +57,38 @@ public class InactiveAccountService(
         if (!hosted.IsHosted)
             return new RunResult(0, 0);
 
-        var warnings = await db.ClaimInactivityWarningsAsync(hosted, hosted.MaxRemovalsPerRun, onlyUsers);
+        var candidates = await db.GetInactivityWarningCandidatesAsync(hosted, hosted.MaxRemovalsPerRun, onlyUsers);
+        var warned = 0;
         // Several at once, each with its own time limit, so a slow or refused address holds up no other
-        var failed = 0;
-        await Parallel.ForEachAsync(warnings.Where(w => w.EmailVerified), new ParallelOptions { MaxDegreeOfParallelism = 5 },
-            async (warning, _) =>
+        await Parallel.ForEachAsync(candidates, new ParallelOptions { MaxDegreeOfParallelism = 5 },
+            async (candidate, _) =>
             {
-                var due = DatabaseServices.RemovalDueAt(hosted, false, false, false, warning.LastActiveAt, warning.WarnedAt);
-                var message = emails.InactivityWarning(warning.Email, warning.FirstName,
-                    due ?? warning.WarnedAt.AddDays(hosted.WarningDays), hosted.InactiveDays, hosted.ContactEmail);
                 try
                 {
-                    var timeout = TimeSpan.FromSeconds(hosted.WarningSendTimeoutSeconds);
-                    using var cancel = new CancellationTokenSource(timeout);
-                    await sender.SendAsync(message, cancel.Token).WaitAsync(timeout);
+                    if (candidate.EmailVerified)
+                    {
+                        var due = DatabaseServices.RemovalDueAt(hosted, false, false, false, candidate.LastActiveAt, DateTime.UtcNow);
+                        var message = emails.InactivityWarning(candidate.Email, candidate.FirstName,
+                            due!.Value, hosted.InactiveDays, hosted.ContactEmail);
+                        var timeout = TimeSpan.FromSeconds(hosted.WarningSendTimeoutSeconds);
+                        using var cancel = new CancellationTokenSource(timeout);
+                        await sender.SendAsync(message, cancel.Token).WaitAsync(timeout);
+                    }
+                    if (await db.MarkInactivityWarnedAsync(candidate.UserId, hosted))
+                        Interlocked.Increment(ref warned);
                 }
                 catch (Exception ex)
                 {
-                    Interlocked.Increment(ref failed);
-                    // Only the kind of error: mail errors often quote the address
-                    logger.LogWarning("Sending the inactivity warning to account {UserId} failed ({Error}); it will be tried again",
-                        warning.UserId, ex.GetType().Name);
-                    try
-                    {
-                        await db.ClearInactivityWarningAsync(warning.UserId);
-                    }
-                    catch (Exception clearError)
-                    {
-                        // Must not stop the warnings to the other accounts
-                        logger.LogError(clearError, "Could not clear the inactivity warning mark of account {UserId}: it was not told by email", warning.UserId);
-                    }
+                    // Only the kind of error: mail errors often quote the address. Must not stop the
+                    // warnings to the other accounts.
+                    logger.LogWarning("The inactivity warning for account {UserId} failed ({Error}); it will be tried again",
+                        candidate.UserId, ex.GetType().Name);
                 }
             });
 
-        if (warnings.Count >= hosted.MaxRemovalsPerRun)
-            logger.LogWarning("{Count} accounts were warned in one run (the per-run limit): check that this many inactive accounts is expected",
-                warnings.Count);
+        if (candidates.Count >= hosted.MaxRemovalsPerRun)
+            logger.LogWarning("{Count} accounts were due a warning in one run (the per-run limit): check that this many inactive accounts is expected",
+                candidates.Count);
 
         var removed = 0;
         var remainingToday = hosted.MaxRemovalsPerDay - tracker.CountLastDay();
@@ -99,7 +96,7 @@ public class InactiveAccountService(
         {
             logger.LogWarning("Daily limit of {Max} inactive-account removals reached; no more accounts will be removed today",
                 hosted.MaxRemovalsPerDay);
-            return new RunResult(warnings.Count - failed, 0);
+            return new RunResult(warned, 0);
         }
 
         foreach (var userId in await db.GetAccountsDueForRemovalAsync(hosted, Math.Min(hosted.MaxRemovalsPerRun, remainingToday), onlyUsers))
@@ -122,6 +119,6 @@ public class InactiveAccountService(
             }
         }
 
-        return new RunResult(warnings.Count - failed, removed);
+        return new RunResult(warned, removed);
     }
 }

@@ -37,28 +37,30 @@ public partial class DatabaseServices
     }
 
     public record InactivityWarning(string UserId, string Email, string FirstName, bool EmailVerified,
-        DateTime WarnedAt, DateTime LastActiveAt);
+        DateTime LastActiveAt);
 
-    // Phase one: mark up to maxCount accounts inactive for InactiveDays - WarningDays as warned, in
-    // one statement, so two API instances can't both warn the same account. Returns the accounts
-    // just warned. onlyUsers narrows it to those accounts (tests); null = everyone.
-    public async Task<List<InactivityWarning>> ClaimInactivityWarningsAsync(HostedOptions hosted, int maxCount,
+    private const string DueForWarningPredicate =
+        "InactivityWarnedAt IS NULL AND " + ExemptFromRemovalPredicate + " AND " +
+        ActivityClock + " < DATEADD(day, -(@InactiveDays - @WarningDays), SYSUTCDATETIME())";
+
+    // Phase one's candidates: up to maxCount accounts inactive for InactiveDays - WarningDays and not
+    // warned yet. Nothing is marked here (see MarkInactivityWarnedAsync). In random order, so addresses
+    // the mail server keeps refusing, which stay candidates, can't fill every run and starve the rest.
+    // onlyUsers narrows it to those accounts (tests); null = everyone.
+    public async Task<List<InactivityWarning>> GetInactivityWarningCandidatesAsync(HostedOptions hosted, int maxCount,
         IReadOnlyCollection<Guid>? onlyUsers = null)
     {
-        var warned = new List<InactivityWarning>();
+        var candidates = new List<InactivityWarning>();
         if (onlyUsers is { Count: 0 })
-            return warned;
+            return candidates;
 
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
         await using var command = new SqlCommand($@"
-            UPDATE TOP (@Max) Users SET InactivityWarnedAt = SYSUTCDATETIME()
-            OUTPUT inserted.Id, inserted.Email, inserted.FirstName, inserted.EmailVerified,
-                   inserted.InactivityWarnedAt, COALESCE(inserted.LastActiveAt, inserted.LastLogin, inserted.CreatedAt)
-            WHERE InactivityWarnedAt IS NULL AND {ExemptFromRemovalPredicate}
-              AND {ActivityClock} < DATEADD(day, -(@InactiveDays - @WarningDays), SYSUTCDATETIME())
-              {OnlyUsersClause(onlyUsers)}", connection);
+            SELECT TOP (@Max) Id, Email, FirstName, EmailVerified, {ActivityClock} FROM Users
+            WHERE {DueForWarningPredicate} {OnlyUsersClause(onlyUsers)}
+            ORDER BY NEWID()", connection);
         command.Parameters.AddWithValue("@Max", maxCount);
         command.Parameters.AddWithValue("@InactiveDays", hosted.InactiveDays);
         command.Parameters.AddWithValue("@WarningDays", hosted.WarningDays);
@@ -66,21 +68,25 @@ public partial class DatabaseServices
 
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
-            warned.Add(new InactivityWarning(reader.GetGuid(0).ToString(), reader.GetString(1), reader.GetString(2),
-                reader.GetBoolean(3), DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc),
-                DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc)));
-        return warned;
+            candidates.Add(new InactivityWarning(reader.GetGuid(0).ToString(), reader.GetString(1), reader.GetString(2),
+                reader.GetBoolean(3), DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc)));
+        return candidates;
     }
 
-    // The warning email couldn't be sent: forget the mark, so it is sent (and the account kept) next run
-    public async Task ClearInactivityWarningAsync(string userId)
+    // Records that the account has been warned, which is what makes it removable later, so call it only
+    // once the warning is sent. False when it no longer needs one (used meanwhile, exempted, or already
+    // marked by another instance).
+    public async Task<bool> MarkInactivityWarnedAsync(string userId, HostedOptions hosted)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
-        await using var command = new SqlCommand("UPDATE Users SET InactivityWarnedAt = NULL WHERE Id = @UserId", connection);
+        await using var command = new SqlCommand(
+            $"UPDATE Users SET InactivityWarnedAt = SYSUTCDATETIME() WHERE Id = @UserId AND {DueForWarningPredicate}", connection);
         command.Parameters.AddWithValue("@UserId", userId);
-        await command.ExecuteNonQueryAsync();
+        command.Parameters.AddWithValue("@InactiveDays", hosted.InactiveDays);
+        command.Parameters.AddWithValue("@WarningDays", hosted.WarningDays);
+        return await command.ExecuteNonQueryAsync() > 0;
     }
 
     // Phase two's candidates: up to maxCount accounts inactive for InactiveDays and warned at

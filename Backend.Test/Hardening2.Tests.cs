@@ -14,6 +14,8 @@ using SkiaSharp;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 
 namespace Backend.Test
 {
@@ -152,6 +154,86 @@ namespace Backend.Test
 
             response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
             (await response.Content.ReadAsStringAsync()).Should().Contain("Error creating zip");
+        }
+
+        [Fact]
+        public async Task SignedInZips_AreLimitedPerAccount()
+        {
+            var one = WithSettings(("RateLimiting:user-zip:PermitLimit", "1"));
+            var client = await NewUserAsync(one);
+            var other = await NewUserAsync(one);
+            var id = await UploadFileAsync(client, "a.txt", "hello");
+            var otherId = await UploadFileAsync(other, "a.txt", "hello");
+            var userId = (await TestDatabase.ScalarAsync(Factory, "SELECT UserId FROM Files WHERE GUID = @Id", ("@Id", id)))!
+                .ToString()!.ToLowerInvariant();
+
+            using (one.Services.GetRequiredService<UserZipLimiter>().TryEnter(userId))
+            {
+                var refused = await ZipAsync(client, id);
+                refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+                (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Contain("zip downloads running");
+                (await ZipAsync(other, otherId)).StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+            (await ZipAsync(client, id)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await ZipAsync(client, id)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task AnAbortedZipDownload_GivesItsSlotBack(bool shared)
+        {
+            var client = await NewUserAsync();
+            var folder = await CreateFolderAsync(client, "big");
+            // Random, so it stays far bigger than what the sockets can buffer once zipped
+            await UploadFileAsync(client, "big.txt", Convert.ToBase64String(RandomNumberGenerator.GetBytes(15_000_000)), folder);
+            var token = shared ? await ShareTokenAsync(client, folder) : null;
+
+            var kestrel = WithHost(builder =>
+            {
+                builder.UseSetting("RateLimiting:share-zip:PermitLimit", "1");
+                builder.UseSetting("RateLimiting:user-zip:PermitLimit", "1");
+                builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
+                builder.UseSetting("RateLimiting:share-download:PermitLimit", "1000");
+            }, Factory);
+            kestrel.UseKestrel(0);
+            using var real = kestrel.CreateClient();
+            if (!shared)
+                real.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
+
+            Task<HttpResponseMessage> StartAsync() => real.SendAsync(shared
+                ? new HttpRequestMessage(HttpMethod.Post, $"/s/{token}/download")
+                : new HttpRequestMessage(HttpMethod.Post, "/download/zip") { Content = JsonContent.Create(new { ids = new[] { folder } }) },
+                HttpCompletionOption.ResponseHeadersRead);
+
+            var first = await StartAsync();
+            first.StatusCode.Should().Be(HttpStatusCode.OK);
+            using (var second = await StartAsync())
+                second.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+            first.Dispose(); // the client gives up part way
+
+            var status = HttpStatusCode.TooManyRequests;
+            for (var i = 0; i < 100 && status != HttpStatusCode.OK; i++)
+            {
+                await Task.Delay(100);
+                using var next = await StartAsync();
+                status = next.StatusCode;
+            }
+            status.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task Zip_OfAFolderAndSomethingInsideIt_HoldsEachItemOnce()
+        {
+            var client = await NewUserAsync();
+            var folder = await CreateFolderAsync(client, "outer");
+            var inner = await CreateFolderAsync(client, "inner", folder);
+            var file = await UploadFileAsync(client, "a.txt", "hello", inner);
+
+            using var zip = await OpenZipAsync(await ZipAsync(client, file, folder, inner));
+
+            zip.Entries.Select(e => e.FullName).Should().BeEquivalentTo(["outer/", "outer/inner/", "outer/inner/a.txt"]);
         }
 
         [Fact]
@@ -322,7 +404,8 @@ namespace Backend.Test
 
         public PasswordGuessingTests(WebApplicationFactory<Program> factory)
             : base(factory, ("RateLimiting:signin-failures:PermitLimit", "3"), ("RateLimiting:2fa-failures:PermitLimit", "3"),
-                ("RateLimiting:confirm-failures:PermitLimit", "3"))
+                ("RateLimiting:confirm-failures:PermitLimit", "3"), ("RateLimiting:signin-known-failures:PermitLimit", "4"),
+                ("RateLimiting:2fa-known-failures:PermitLimit", "4"), ("EmailChange:ResendCooldownSeconds", "0"))
         {
             _app = WithHost(builder =>
             {
@@ -372,6 +455,70 @@ namespace Backend.Test
         }
 
         [Fact]
+        public async Task SignIn_FromTheOwnersLastAddress_HasItsOwnHigherLimit()
+        {
+            var (email, _) = await UserAsync();
+            (await SignInAsync(email, Password, Home)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            for (var i = 0; i < 4; i++)
+                (await SignInAsync(email, Wrong, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+            (await SignInAsync(email, Password, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            // Counted apart: others have their own count
+            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task SignIn_TheOwnersLastAddress_IsMatchedOnItsIpv6Subnet()
+        {
+            var (email, _) = await UserAsync();
+            (await SignInAsync(email, Password, "2001:db8:1:2::1")).StatusCode.Should().Be(HttpStatusCode.OK);
+            for (var i = 0; i < 3; i++)
+                await SignInAsync(email, Wrong);
+
+            (await SignInAsync(email, Password, "2001:db8:1:3::1")).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await SignInAsync(email, Password, "2001:db8:1:2:aaaa::9")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("not an address")]
+        public async Task SignIn_WithNoUsableLastAddress_UsesTheOrdinaryLimit(string? stored)
+        {
+            var (email, _) = await UserAsync();
+            await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email",
+                ("@Ip", (object?)stored ?? DBNull.Value), ("@Email", email));
+            for (var i = 0; i < 3; i++)
+                await SignInAsync(email, Wrong);
+
+            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        private static async Task<string> WithoutDateAsync(HttpResponseMessage response) =>
+            $"{(int)response.StatusCode}\n" +
+            string.Join('\n', response.Headers.Concat(response.Content.Headers).Where(h => h.Key != "Date")
+                .Select(h => $"{h.Key}: {string.Join(',', h.Value)}").Order()) +
+            "\n" + await response.Content.ReadAsStringAsync();
+
+        [Fact]
+        public async Task SignIn_ToAnUnconfirmedAccount_AnswersLikeAWrongPassword_AndIsCounted()
+        {
+            var email = NewEmail();
+            await RegisterOnlyAsync(_app, email);
+
+            var right = await SignInAsync(email, Password);
+            var wrong = await SignInAsync(email, Wrong);
+
+            right.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await WithoutDateAsync(right)).Should().Be(await WithoutDateAsync(wrong));
+            _logs.Messages.Count(m => m.Message.StartsWith($"FV_SECURITY event=login_failed user={email} ")).Should().Be(2);
+
+            // The right password doesn't clear the count: the third failure is the last one allowed
+            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        [Fact]
         public async Task SignIn_SuccessAndPasswordChange_ClearTheCount()
         {
             var (email, client) = await UserAsync();
@@ -413,30 +560,139 @@ namespace Backend.Test
             return bytes.ToArray();
         }
 
-        [Fact]
-        public async Task TwoFactorSignIn_LocksAfterTooManyWrongCodes_ExceptFromTheOwnersAddress()
+        private static async Task EnableTwoFactorAsync(HttpClient client)
         {
-            var (email, client) = await UserAsync();
             var setup = await ReadJsonAsync(await client.PostAsJsonAsync("/user/2fa/setup", new { password = Password }));
             var secret = FromBase32(setup.GetProperty("secret").GetString()!);
             (await client.PostAsJsonAsync("/user/2fa/enable", new { code = Totp.Code(secret, Totp.CurrentStep(DateTimeOffset.UtcNow)) }))
                 .StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        // Signs in and then gives a wrong recovery code
+        private async Task<HttpResponseMessage> WrongCodeAsync(string email, string ip = Stranger, string password = Password)
+        {
+            var challenge = await ReadJsonAsync(await SignInAsync(email, password, ip));
+            return await FromAsync(Anonymous(_app), HttpMethod.Post, "/user/login/2fa", ip,
+                new { challengeToken = challenge.GetProperty("challengeToken").GetString(), recoveryCode = "aaaa-bbbb-cccc" });
+        }
+
+        [Fact]
+        public async Task TwoFactorSignIn_LocksAfterTooManyWrongCodes_WithAHigherLimitFromTheOwnersAddress()
+        {
+            var (email, client) = await UserAsync();
+            await EnableTwoFactorAsync(client);
             await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email", ("@Ip", Home), ("@Email", email));
 
-            async Task<HttpResponseMessage> CodeAsync(string ip)
-            {
-                var challenge = await ReadJsonAsync(await SignInAsync(email, Password, ip));
-                return await FromAsync(Anonymous(_app), HttpMethod.Post, "/user/login/2fa", ip,
-                    new { challengeToken = challenge.GetProperty("challengeToken").GetString(), recoveryCode = "aaaa-bbbb-cccc" });
-            }
-
             for (var i = 0; i < 3; i++)
-                (await CodeAsync(Stranger)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+                (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
-            var locked = await CodeAsync(Stranger);
+            var locked = await WrongCodeAsync(email);
             locked.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             locked.Headers.RetryAfter.Should().NotBeNull();
-            (await CodeAsync(Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+            for (var i = 0; i < 4; i++)
+                (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        [Theory]
+        [InlineData("change")]
+        [InlineData("reset")]
+        [InlineData("admin")]
+        public async Task ANewPassword_ClearsTheWrongCodeCount(string how)
+        {
+            const string changed = "Changed1Pass";
+            var (email, client) = await UserAsync();
+            await EnableTwoFactorAsync(client);
+            var userId = (await TestDatabase.ScalarAsync(Factory, "SELECT Id FROM Users WHERE Email = @Email", ("@Email", email)))!.ToString()!;
+            for (var i = 0; i < 3; i++)
+                await WrongCodeAsync(email);
+            (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+            HttpResponseMessage response;
+            if (how == "change")
+                response = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
+            else if (how == "reset")
+            {
+                (await Anonymous(_app).PostAsJsonAsync("/user/forgot-password", new { email })).StatusCode.Should().Be(HttpStatusCode.OK);
+                await SettleAsync();
+                var body = _emails.Sent.Last(m => m.To == email && m.Body.Contains("reset-password")).Body;
+                var token = Regex.Match(body, @"token=([A-Za-z0-9_-]{43})").Groups[1].Value;
+                response = await Anonymous(_app).PostAsJsonAsync("/user/reset-password", new { token, newPassword = changed });
+            }
+            else
+            {
+                var (adminEmail, admin) = await UserAsync();
+                var adminId = (await TestDatabase.ScalarAsync(Factory, "SELECT Id FROM Users WHERE Email = @Email", ("@Email", adminEmail)))!.ToString()!;
+                await TestDatabase.SetAdminAsync(Factory, adminId, true);
+                try
+                {
+                    response = await admin.PutAsJsonAsync($"/admin/users/{userId}/password", new { password = changed });
+                }
+                finally
+                {
+                    await TestDatabase.SetAdminAsync(Factory, adminId, false);
+                }
+            }
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+
+            (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+
+        [Fact]
+        public async Task ChangingToATakenAddress_LooksLikeAFreeOne_AndOnlyTellsItsOwner()
+        {
+            var taken = NewEmail();
+            await RegisterOnlyAsync(_app, taken);
+            var free = NewEmail();
+            var (_, asksForTaken) = await UserAsync();
+            var (_, asksForFree) = await UserAsync();
+            await SettleAsync();
+
+            async Task<(string status, string info)> AskAsync(HttpClient client, string email)
+            {
+                var response = await client.PostAsJsonAsync("/user/email/change", new { email, currentPassword = Password });
+                var body = await ReadJsonAsync(response);
+                var info = await ReadJsonAsync(await client.GetAsync("/user/info"));
+                info.GetProperty("pendingEmail").GetString().Should().Be(email);
+                info.TryGetProperty("pendingEmailExpiresAt", out _).Should().BeTrue();
+                var shape = string.Join(',', body.EnumerateObject().Select(p => p.Name));
+                return ($"{(int)response.StatusCode} {shape} {body.GetProperty("success").GetString()!.Replace(email, "X")}",
+                    string.Join(',', info.EnumerateObject().Select(p => p.Name)));
+            }
+
+            (await AskAsync(asksForTaken, taken)).Should().Be(await AskAsync(asksForFree, free));
+            (await asksForTaken.PostAsync("/user/email/resend", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await asksForFree.PostAsync("/user/email/resend", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            await SettleAsync();
+            Sent(taken, "tried to use your email").Should().Be(2);
+            _emails.Sent.Should().NotContain(m => m.To == taken && m.Body.Contains("confirm-email?token="));
+            Sent(free, "Confirm your new").Should().Be(2);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task EmailChangeMailsToOneAddress_AreLimited(bool taken)
+        {
+            var target = NewEmail();
+            if (taken)
+                await RegisterOnlyAsync(_app, target);
+            await SettleAsync();
+            var before = _emails.Sent.Count(m => m.To == target);
+
+            // Each account is within its own daily limit; together they pass the address's
+            for (var account = 0; account < 2; account++)
+            {
+                var (_, client) = await UserAsync();
+                for (var i = 0; i < 4; i++)
+                    (await client.PostAsJsonAsync("/user/email/change", new { email = target, currentPassword = Password }))
+                        .StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+
+            await SettleAsync();
+            (_emails.Sent.Count(m => m.To == target) - before).Should().Be(5);
         }
 
         [Fact]
@@ -631,6 +887,9 @@ namespace Backend.Test
         [InlineData("2fa-failures")]
         [InlineData("confirm-failures")]
         [InlineData("address-email")]
+        [InlineData("signin-known-failures")]
+        [InlineData("2fa-known-failures")]
+        [InlineData("user-zip")]
         public void ALimitOfZero_StopsTheApiStarting(string policy)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(
@@ -681,9 +940,12 @@ namespace Backend.Test
             public string? Broken;
             public string? Stuck;
             public List<string> Delivered { get; } = new();
+            public Func<EmailMessage, Task>? Sending;
 
             public async Task SendAsync(EmailMessage message, CancellationToken ct = default)
             {
+                if (Sending != null)
+                    await Sending(message);
                 if (message.To == Broken)
                     throw new InvalidOperationException($"mailbox {message.To} refused");
                 if (message.To == Stuck)
@@ -740,6 +1002,59 @@ namespace Backend.Test
                 (await WarnedAt(accounts[2])).Should().NotBeNull();
                 logs.Messages.Where(m => m.Message.Contains("inactivity warning")).Should().HaveCount(2)
                     .And.NotContain(m => m.Message.Contains("@example.test"));
+            }
+            finally
+            {
+                foreach (var account in accounts)
+                    await account.Client.CleanUpAccountAsync();
+            }
+        }
+
+        [Fact]
+        public async Task AnAccount_IsMarkedWarnedOnlyOnceTheEmailIsSent_AndRefusedAddressesDontStarveOthers()
+        {
+            var sender = new FailingSender();
+            var app = WithHost(builder =>
+            {
+                builder.UseSetting("App:Mode", "hosted");
+                builder.UseSetting("Hosted:MaxRemovalsPerRun", "1");
+                builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
+                builder.UseSetting("RateLimiting:signup:PermitLimit", "1000");
+                builder.ConfigureTestServices(s => s.AddSingleton<IEmailSender>(sender));
+            }, Factory);
+
+            var accounts = new List<TestAccounts.Account>();
+            for (var i = 0; i < 2; i++)
+                accounts.Add(await TestAccounts.CreateAsync(app, "order"));
+            sender.Broken = accounts[0].Email;
+            foreach (var account in accounts)
+                await ExecuteSqlAsync("UPDATE Users SET LastActiveAt = DATEADD(day, -60, SYSUTCDATETIME()), InactivityWarnedAt = NULL WHERE Id = @Id",
+                    ("@Id", account.UserId));
+            // The one that is refused is the longer unused
+            await ExecuteSqlAsync("UPDATE Users SET LastActiveAt = DATEADD(day, -90, SYSUTCDATETIME()) WHERE Id = @Id", ("@Id", accounts[0].UserId));
+
+            async Task<object?> WarnedAt(TestAccounts.Account a) =>
+                await TestDatabase.ScalarAsync(Factory, "SELECT InactivityWarnedAt FROM Users WHERE Id = @Id", ("@Id", a.UserId));
+            var markedWhileSending = new List<object?>();
+            sender.Sending = async message =>
+            {
+                if (message.Subject.Contains("removed soon")) // not the sign-up emails still being sent
+                    markedWhileSending.Add(await WarnedAt(accounts.Single(a => a.Email == message.To)));
+            };
+
+            try
+            {
+                // One candidate a run, picked at random: the other is reached long before 40 runs
+                for (var i = 0; i < 40 && await WarnedAt(accounts[1]) is null or DBNull; i++)
+                {
+                    using var scope = app.Services.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<InactiveAccountService>()
+                        .RunAsync(accounts.Select(a => Guid.Parse(a.UserId)).ToList());
+                }
+
+                (await WarnedAt(accounts[1])).Should().NotBeNull().And.NotBe(DBNull.Value);
+                (await WarnedAt(accounts[0])).Should().BeNull();
+                markedWhileSending.Should().NotBeEmpty().And.OnlyContain(v => v == null || v is DBNull);
             }
             finally
             {

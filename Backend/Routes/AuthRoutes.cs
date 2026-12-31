@@ -101,26 +101,28 @@ namespace Backend.Routes
                     string.IsNullOrWhiteSpace(login.Password))
                     return Results.BadRequest(new { error = "Invalid JSON" });
 
-                // Failures are limited per submitted address, whether or not it has an account. Not from the
-                // address the owner last signed in from, so strangers can't lock them out.
-                var throttleKey = FailureThrottle.NormaliseEmail(login.Identifier);
-                var ip = DeviceDescription.IpAddress(http);
-                var fromLastLogin = ip != null && ip == await db.GetLastLoginIpByEmailAsync(login.Identifier);
-                if (!fromLastLogin && !throttle.TryAcquire(ThrottleBucket.SignIn, throttleKey, out var retryAfter))
+                // Failures are limited per submitted address, whether or not it has an account. From the
+                // address the owner last signed in from there is a separate, higher limit, so strangers
+                // can't lock them out.
+                var account = FailureThrottle.NormaliseEmail(login.Identifier);
+                var (bucket, throttleKey) = Throttling.SignInKey(ThrottleBucket.SignIn, ThrottleBucket.SignInKnownAddress,
+                    account, await db.GetLastLoginIpByEmailAsync(login.Identifier), http.Connection.RemoteIpAddress);
+                if (!throttle.TryAcquire(bucket, throttleKey, out var retryAfter))
                     return Throttling.TooManyAttempts(http, retryAfter, (await db.GetUserByEmail(login.Identifier))?.Email ?? SecurityEventLog.UnknownUser);
 
                 var (userRecord, foundAccount) = await auth.CheckLoginAsync(login, db);
-                if (userRecord != null)
-                    throttle.Reset(ThrottleBucket.SignIn, throttleKey);
-                if (userRecord == null)
+
+                // An unconfirmed address gets exactly the answer a wrong password gets, and the attempt
+                // stays counted: otherwise signing up with someone's address and then signing in would
+                // tell whether it already had an account
+                if (userRecord == null || !await db.IsEmailVerifiedAsync(userRecord.Id.ToString()))
                 {
                     securityLog.Log(SecurityEvent.LoginFailed, http, foundAccount?.Email ?? SecurityEventLog.UnknownUser);
                     return Results.Json(new { error = "Invalid email or password" }, statusCode: 401);
                 }
 
-                // Only after the password matched, so this doesn't reveal anything about other accounts
-                if (!await db.IsEmailVerifiedAsync(userRecord.Id.ToString()))
-                    return Results.Json(new { error = "Please confirm your email address first", emailNotVerified = true }, statusCode: 403);
+                throttle.Reset(ThrottleBucket.SignIn, account);
+                throttle.Reset(bucket, throttleKey);
 
                 // Also only after the password matched. No challenge is issued and nothing is recorded.
                 if ((await db.GetUserAuthStateAsync(userRecord.Id.ToString())).Suspended)
@@ -300,8 +302,7 @@ namespace Backend.Routes
                 if (!result.Success)
                     return Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
                 tokenGate.Evict(userId);
-                http.RequestServices.GetRequiredService<FailureThrottle>()
-                    .Reset(ThrottleBucket.SignIn, FailureThrottle.NormaliseEmail(account.Email));
+                await Throttling.ResetSignInLimitsAsync(http, db, userId, account.Email);
 
                 // A pending email change was started with the old password: drop it
                 await db.CancelPendingEmailChangeAsync(userId);

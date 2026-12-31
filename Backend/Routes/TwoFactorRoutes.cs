@@ -25,19 +25,23 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = "Enter the code from your authenticator app or a recovery code" });
 
                 var retryAfter = TimeSpan.Zero;
+                (ThrottleBucket Bucket, string Key) counted = default;
                 var (outcome, userId) = await twoFactor.RedeemLoginChallengeAsync(
                     request.ChallengeToken, request.Code, request.RecoveryCode, async id =>
                     {
-                        // Not from the address the owner last signed in from, so nobody can lock them out
-                        var ip = DeviceDescription.IpAddress(http);
-                        return (ip != null && ip == await db.GetLastLoginIpByIdAsync(id)) ||
-                               throttle.TryAcquire(ThrottleBucket.TwoFactor, id, out retryAfter);
+                        // A separate, higher limit from the address the owner last signed in from
+                        counted = Throttling.SignInKey(ThrottleBucket.TwoFactor, ThrottleBucket.TwoFactorKnownAddress,
+                            id, await db.GetLastLoginIpByIdAsync(id), http.Connection.RemoteIpAddress);
+                        return throttle.TryAcquire(counted.Bucket, counted.Key, out retryAfter);
                     });
 
                 if (outcome == TwoFactorService.ChallengeOutcome.Refused)
                     return Throttling.TooManyAttempts(http, retryAfter, (await db.GetUserByUserId(userId!))?.Email);
                 if (outcome == TwoFactorService.ChallengeOutcome.Success)
+                {
                     throttle.Reset(ThrottleBucket.TwoFactor, userId!);
+                    throttle.Reset(counted.Bucket, counted.Key!);
+                }
 
                 if (outcome == TwoFactorService.ChallengeOutcome.WrongCode)
                 {
