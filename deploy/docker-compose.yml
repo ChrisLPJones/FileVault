@@ -124,7 +124,7 @@ services:
   # Optional, no account or key: keeps the free DB-IP "IP to City Lite" database (city and region
   # for each login address) up to date. Start it with:  docker compose --profile geoip-dbip up -d
   # It only downloads the monthly file from download.db-ip.com (CC BY 4.0; the admin page shows the
-  # required attribution); no user address ever leaves the server. Checks weekly, writes atomically.
+  # required attribution); no user address ever leaves the server. Checks weekly (every 6 hours until this month's file is in), writes atomically.
   geoipupdate-dbip:
     profiles: ["geoip-dbip"]
     image: alpine/curl:8.14.1@sha256:bd3d6bf85a478818cb858cce42c87fcecbac141249f10814be96309e4abeb807
@@ -153,7 +153,9 @@ services:
             fi
             echo "DB-IP $$ym not available (yet)"; rm -f "$$tmp" "$$tmp.gz"
           done
-          sleep 604800
+          # A week once this month's file is in; else (not published yet, or the download failed)
+          # look for it again in 6 hours, keeping whatever is installed
+          if [ -s "$$target" ] && [ "$$(cat "$$marker" 2>/dev/null)" = "$$(printf '%04d-%02d' "$$y" "$$m")" ]; then sleep 604800; else sleep 21600; fi
         done
     volumes:
       - geoip_data:/data/geoip

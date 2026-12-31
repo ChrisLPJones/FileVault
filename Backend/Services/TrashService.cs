@@ -10,7 +10,22 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
 {
     public const int DefaultRetentionDays = 30;
 
-    public TimeSpan Retention => TimeSpan.FromDays(config.GetValue("Storage:TrashRetentionDays", DefaultRetentionDays));
+    private const string RetentionKey = "Storage:TrashRetentionDays";
+    private const int MaxRetentionDays = 36_500;
+
+    public TimeSpan Retention => TimeSpan.FromDays(RetentionDays(config));
+
+    // Unset or empty means the default. Anything else must be a sensible number of days: 0 or less
+    // would empty the bin at once, so the API refuses to start instead (see Program).
+    public static int RetentionDays(IConfiguration config)
+    {
+        var value = config[RetentionKey];
+        if (string.IsNullOrWhiteSpace(value))
+            return DefaultRetentionDays;
+        return int.TryParse(value, out var days) && days is > 0 and <= MaxRetentionDays
+            ? days
+            : throw new InvalidOperationException($"{RetentionKey} must be a whole number of days from 1 to {MaxRetentionDays}.");
+    }
 
     // Move one item to the bin
     public async Task<HttpReturnResult> MoveToTrashAsync(string fileId, DatabaseServices db, string userId)
@@ -47,7 +62,7 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
 
         // Check everything before changing anything
         var entries = new List<string>();
-        var takenForCheck = new Dictionary<string, HashSet<string>>();
+        var takenForCheck = new Dictionary<string, NameSet>();
         foreach (var id in RequestLimits.DistinctIds(ids))
         {
             var entry = Guid.TryParse(id, out _) ? await db.GetTrashEntryAsync(id, userId) : null;
@@ -64,7 +79,7 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
         }
 
         // Names already used per destination folder, including ones given out in this request
-        var takenByFolder = new Dictionary<string, HashSet<string>>();
+        var takenByFolder = new Dictionary<string, NameSet>();
 
         var restored = 0;
         try
@@ -82,7 +97,7 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
                 // after the check above: the root then
                 if (parent != null && PathErrorFor(entry, longest, parent.Path, name) != null)
                 {
-                    takenByFolder[parent._id!].Remove(name);
+                    takenByFolder[parent._id!].Release(name);
                     parent = null;
                     name = await FreeNameAsync(entry, null, takenByFolder, db, userId);
                 }
@@ -102,14 +117,12 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
 
     // The entry's name in the folder (null = root), numbered if taken, and now counted as taken
     private static async Task<string> FreeNameAsync(FileRecord entry, string? folderId,
-        Dictionary<string, HashSet<string>> takenByFolder, DatabaseServices db, string userId)
+        Dictionary<string, NameSet> takenByFolder, DatabaseServices db, string userId)
     {
         if (!takenByFolder.TryGetValue(folderId ?? "", out var taken))
-            takenByFolder[folderId ?? ""] = taken = await db.GetNamesInFolderAsync(folderId, userId);
+            takenByFolder[folderId ?? ""] = taken = new NameSet(await db.GetNamesInFolderAsync(folderId, userId));
 
-        var name = FileServices.GetUniqueName(entry.Name, entry.IsDirectory, taken);
-        taken.Add(name);
-        return name;
+        return taken.Take(entry.Name, entry.IsDirectory);
     }
 
     // An error if restoring the entry there would make its longest path too long

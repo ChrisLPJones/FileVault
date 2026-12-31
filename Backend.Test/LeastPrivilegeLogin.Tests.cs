@@ -168,6 +168,8 @@ namespace Backend.Test
             exit.Should().Be(0, output);
             output.Should().NotContain("no permission");
 
+            // The server ends the dry run's session a moment after the command closes it
+            await MasterKeyRotationTests.WaitForNoOtherSessionsAsync(db);
             (exit, output) = await RotateAsync(db, keyA, keyB);
             exit.Should().Be(0, output);
             output.Should().NotContain("no permission", "the login sees other connections, so the check is real");

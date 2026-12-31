@@ -38,6 +38,27 @@ namespace Backend.Routes
             http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         }
 
+        private const string ShareBusy = "This link is being opened by several people at once. Please try again in a moment.";
+
+        // Listing a folder is work, so only a few at once per link. The slots are given back as soon
+        // as the listing is made: a slow reader of the answer doesn't keep others waiting.
+        private static async Task<IResult> DescribeInTurnAsync(HttpContext http, ShareService.ResolvedShare shared,
+            DatabaseServices db, ShareListingSlots slots, ShareVisitorSlots visitors, SecurityEventLog securityLog)
+        {
+            if (!shared.Item.IsDirectory)
+                return Results.Ok(await ShareService.DescribeAsync(shared, db));
+
+            var link = shared.Share.Id.ToString();
+            using var turn = await visitors.EnterAsync($"{link}|{ClientIpKey.From(http.Connection.RemoteIpAddress)}", http.RequestAborted);
+            using var slot = turn == null ? null : await slots.EnterAsync(link, http.RequestAborted);
+            if (slot == null)
+            {
+                securityLog.Log(SecurityEvent.RateLimited, http, null);
+                return Results.Json(new { error = ShareBusy }, statusCode: 429);
+            }
+            return Results.Ok(await ShareService.DescribeAsync(shared, db));
+        }
+
         public static void MapShareRoutes(this IEndpointRouteBuilder app)
         {
             // Creates a link to one of the user's files or folders
@@ -112,6 +133,8 @@ namespace Backend.Routes
                 HttpContext http,
                 string token,
                 DatabaseServices db,
+                ShareListingSlots slots,
+                ShareVisitorSlots visitors,
                 SecurityEventLog securityLog) =>
             {
                 NoStore(http);
@@ -125,7 +148,8 @@ namespace Backend.Routes
                 if (resolved.Value.Share.PasswordHash != null)
                     return Results.Ok(new PublicShareInfo(PasswordRequired: true));
 
-                return Results.Ok(await ShareService.DescribeAsync(resolved.Value, db));
+                // Only now that the link has been checked
+                return await DescribeInTurnAsync(http, resolved.Value, db, slots, visitors, securityLog);
             })
                 .WithTags("Shares")
                 .WithSummary("Public: name, size and folder contents of a share link (no login)")
@@ -138,6 +162,8 @@ namespace Backend.Routes
                 HttpContext http,
                 string token,
                 DatabaseServices db,
+                ShareListingSlots slots,
+                ShareVisitorSlots visitors,
                 SecurityEventLog securityLog) =>
             {
                 NoStore(http);
@@ -154,7 +180,8 @@ namespace Backend.Routes
                     return Error(ShareService.PasswordRejected);
                 }
 
-                return Results.Ok(await ShareService.DescribeAsync(resolved.Value, db));
+                // Only now that the link has been checked
+                return await DescribeInTurnAsync(http, resolved.Value, db, slots, visitors, securityLog);
             })
                 .WithTags("Shares")
                 .WithSummary("Public: a share link's details, giving its password (body: { password })")

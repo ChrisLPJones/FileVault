@@ -251,6 +251,35 @@ describe("LocationSync", () => {
         expect(url()).toBe("/dashboard?folder=%2FDocs&q=rep");
     });
 
+    it("leaves no duplicate entry when a search reached with Forward or Back is cleared", async () => {
+        renderSync();
+        await click("docs");
+        await click("search rep");
+        await back();
+        await screen.findByText(/"term":""/);
+        await forward();
+        await screen.findByText(/"term":"rep"/);
+
+        await click("clear search");
+        await waitFor(() => expect(url()).toBe("/dashboard?folder=%2FDocs"));
+        await back();
+        await screen.findByText(/"currentPath":""/);
+        expect(url()).toBe("/dashboard");
+
+        // And after leaving the search by opening a folder, then coming back to it
+        await forward();
+        await forward();
+        await screen.findByText(/"term":"rep"/);
+        await click("photos");
+        await waitFor(() => expect(url()).toContain("Photos"));
+        await back();
+        await screen.findByText(/"term":"rep"/);
+        await click("clear search");
+        await waitFor(() => expect(url()).toBe("/dashboard?folder=%2FDocs"));
+        await back();
+        await screen.findByText(/"currentPath":""/);
+    });
+
     it("replaces the entry when a search was started somewhere else", async () => {
         renderSync();
         await click("search rep");

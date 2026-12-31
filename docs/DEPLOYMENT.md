@@ -101,6 +101,11 @@ services:
       - "127.0.0.1:5173:80"
 ```
 
+**Which sites may refresh or end a session.** `POST /user/refresh` and `/user/logout` answer 403 to a
+browser request from another site: its `Origin` must be `FRONTEND_URL`, or the address the request
+was sent to (app and API served together). If you serve both from one address, keep `FRONTEND_URL`
+set to it, or have the proxy pass the `Host` header through (as the examples below do).
+
 (The settings behind it are `ForwardedHeaders__Enabled` and `Jwt__SecureRefreshCookie`. To trust
 only specific proxy addresses, set `ForwardedHeaders__KnownProxies__0=10.0.0.5` and so on. With no
 address listed, the headers are accepted from **any** sender.)
@@ -199,6 +204,11 @@ Other API settings can be passed as environment variables on the `api` service u
 `RateLimiting__auth__PermitLimit` or `TwoFactor__Issuer` (the name shown in authenticator apps).
 See `Backend/appsettings.json` for the full list and defaults.
 
+**Recycle bin retention.** `Storage__TrashRetentionDays` (default 30) must be a whole number from 1
+to 36500, or unset: the API refuses to start on anything else. Earlier releases accepted 0, which
+emptied the bin at the next cleanup; remove such a setting or give it a number of days before
+upgrading.
+
 **Limits.** Settings are in `appsettings.json`, or on the `api` service as `Section__Key` environment
 variables. A rate limit of 0 does not turn it off: the API refuses to start. All counts are held in
 memory, so a restart clears them.
@@ -216,6 +226,9 @@ memory, so a restart clears them.
 | Folder nesting | 90 levels | not configurable |
 | Length of a path (folders and name together). Longer ones from before this limit still work, and can be moved, renamed or restored as long as they get no longer; they can't be copied without shortening | 1,024 characters | not configurable |
 | Copies running at once per signed-in account | 1 | `user-copy` (`PermitLimit` only) |
+| Restores from the recycle bin running at once per signed-in account | 1 | `user-restore` (`PermitLimit` only) |
+| Full file list and recycle bin loads running at once per account, together. Up to 8 more wait, for up to 10 seconds | 2 | `listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
+| Shared-folder pages being listed at once per share link (one at a time per visitor address). Up to 16 more wait, for up to 10 seconds | 2 | `share-listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
 | Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 | Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
@@ -223,8 +236,13 @@ memory, so a restart clears them.
 "The address the account last signed in from" is matched like the other per-address limits (an IPv6
 address on its /64), so someone guessing from elsewhere can't lock the owner out. It relies on the
 API seeing real client addresses (`BEHIND_HTTPS_PROXY=true`, section 1). If every visitor appears to
-come from the proxy's address, everyone gets the higher limits instead of the ordinary ones. A new
-password (changed, reset or set by an administrator) clears the account's sign-in and code counts.
+come from the proxy's address, everyone gets the higher limits instead of the ordinary ones.
+
+A new password clears the account's password counts. The code counts are cleared only by an emailed
+reset or an administrator setting the password, not by changing it while signed in.
+
+The one-at-a-time share listing per visitor is by client address too: behind a proxy that doesn't
+pass client addresses on, all visitors of a link count as one.
 
 Sign-up, sign-in and changing the email address answer the same whether or not an address already
 has an account: its owner is told by email instead. With no mail server (self-hosted without
@@ -450,6 +468,23 @@ Don't change `ENCRYPTION_MASTER_KEY` by hand: use the rotation command below, or
 becomes unreadable. (The API refuses to start with a key other than the one the database is
 encrypted with, so a wrong edit stops the API instead of corrupting data.)
 
+### Checking stored folder paths
+
+Each file and folder stores its full path. Releases before this one could store a wrong path for the
+contents of a folder restored or moved together with something inside it. `check-paths` compares
+every stored path with the folder tree and prints counts only (no names or accounts):
+
+```
+docker compose run --rm api check-paths            # read-only
+docker compose run --rm api check-paths --repair   # rewrites the wrong paths, in one transaction
+```
+
+Back up first (section 3) and run the repair with the API stopped (`docker compose stop api`, then
+`docker compose up -d`); it locks the `Files` table while it runs. Only stored paths are changed:
+never names, folders, stored files or keys. An item binned on its own whose original folder has since
+been deleted for good keeps its old path on purpose, and is left alone. Items that can't be reached
+from a top-level folder are counted and not changed.
+
 ### Rotating the master key
 
 `rotate-master-key` re-wraps everything stored under `ENCRYPTION_MASTER_KEY` with a new key in one
@@ -664,7 +699,8 @@ to DB-IP, MaxMind or anyone else. Without a database the location shows "Unknown
    downloads this month's `dbip-city-lite-YYYY-MM.mmdb.gz` from `download.db-ip.com` (last month's if
    it is not published yet), checks it is a valid gzip and database, and installs it atomically as
    `dbip-city-lite.mmdb` in the `geoip_data` volume (about 125 MB; the API loads it into memory). It
-   re-checks weekly and downloads only when a newer month is available.
+   checks again every 6 hours until this month's file is installed (keeping last month's meanwhile),
+   then weekly.
 2. The API mounts the volume read-only (`GeoIp__CityDatabasePath` is `/data/geoip/dbip-city-lite.mmdb`),
    prefers it, and picks up a replaced file within the hour.
 3. To turn it off, run `docker compose --profile geoip-dbip down` (or `stop geoipupdate-dbip`) and
@@ -733,7 +769,7 @@ In hosted mode:
   address to ask for a permanent account; leave it empty to leave that sentence out.
 - A public `/privacy` page (linked as "Privacy" from the login, sign-up, share and Settings pages)
   lists what the site keeps and for how long. It is built from the settings above: the inactivity and
-  warning days, `Storage:TrashRetentionDays` (recycle bin), whether a GeoIP database is installed (the sign-in location paragraph) and
+  warning days, `Storage:TrashRetentionDays` (recycle bin; 1 to 36500 days, the API refuses to start on anything else), whether a GeoIP database is installed (the sign-in location paragraph) and
   `HOSTED_CONTACT_EMAIL`, which is shown there as the contact address (publicly; "no contact address"
   if empty). Self-hosted installs have no `/privacy` page (it shows the not-found page). Read it
   before going live and check it matches your setup, e.g. backups keep copies for their retention

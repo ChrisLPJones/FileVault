@@ -34,11 +34,19 @@ public static class SignupRateLimit
     public static void Validate(IConfiguration config, bool hosted)
     {
         // Every policy that reads RateLimiting:*, not just sign-ups
-        List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "user-copy", "site", "email",
+        List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "user-copy", "user-restore", "listing", "share-listing", "site", "email",
             "signin-failures", "2fa-failures", "confirm-failures", "address-email",
             "signin-known-failures", "2fa-known-failures"];
         if (hosted)
             policies.Add("signup");
+        // A queue may be empty (0); the wait in it has to be some time
+        foreach (var policy in new[] { "listing", "share-listing" })
+        {
+            if (config.GetValue<int?>($"RateLimiting:{policy}:QueueLimit") is < 0)
+                throw new InvalidOperationException($"RateLimiting:{policy}:QueueLimit must be 0 or more.");
+            if (config.GetValue<int?>($"RateLimiting:{policy}:WaitSeconds") is <= 0)
+                throw new InvalidOperationException($"RateLimiting:{policy}:WaitSeconds must be a whole number greater than 0.");
+        }
         foreach (var (policy, name) in policies.SelectMany(p => new[] { "PermitLimit", "WindowSeconds" }.Select(n => (p, n))))
         {
             var key = $"RateLimiting:{policy}:{name}";

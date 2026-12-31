@@ -98,6 +98,9 @@ public partial class DatabaseServices
 
     private async Task<bool> ConfirmEmailOnceAsync(string userId, bool distrustPasswordIfPromoted)
     {
+        // Hashed before the lock is taken: BCrypt is slow, and every registration waits on that lock
+        var unusableHash = distrustPasswordIfPromoted && InitialAdminEmail != null ? UnusablePasswordHash() : null;
+
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
@@ -112,7 +115,7 @@ public partial class DatabaseServices
         }
 
         var promoted = InitialAdminEmail != null
-            && await PromoteInitialAdminInTransactionAsync(connection, transaction, userId, distrustPasswordIfPromoted);
+            && await PromoteInitialAdminInTransactionAsync(connection, transaction, userId, unusableHash);
 
         await transaction.CommitAsync();
         return promoted;
@@ -121,17 +124,17 @@ public partial class DatabaseServices
     // Make the INITIAL_ADMIN_EMAIL account an administrator if it is confirmed and there is no
     // effective administrator. Call with the admin membership lock held.
     private async Task<bool> PromoteInitialAdminInTransactionAsync(SqlConnection connection, SqlTransaction transaction,
-        string userId, bool replacePassword)
+        string userId, string? unusableHash)
     {
         await using var command = new SqlCommand($@"
-            UPDATE Users SET IsAdmin = 1, IsPermanent = 1{(replacePassword ? ", PasswordHash = @UnusableHash" : "")}
+            UPDATE Users SET IsAdmin = 1, IsPermanent = 1{(unusableHash != null ? ", PasswordHash = @UnusableHash" : "")}
             WHERE Id = @UserId AND Email COLLATE Latin1_General_BIN2 = @Email AND EmailVerified = 1 AND IsAdmin = 0
               AND EmailChanged = 0 AND SuspendedAt IS NULL
               AND NOT EXISTS (SELECT 1 FROM Users WHERE {EffectiveAdminPredicate})", connection, transaction);
         command.Parameters.AddWithValue("@UserId", userId);
         command.Parameters.AddWithValue("@Email", InitialAdminEmail!);
-        if (replacePassword)
-            command.Parameters.AddWithValue("@UnusableHash", UnusablePasswordHash());
+        if (unusableHash != null)
+            command.Parameters.AddWithValue("@UnusableHash", unusableHash);
         return await command.ExecuteNonQueryAsync() > 0;
     }
 

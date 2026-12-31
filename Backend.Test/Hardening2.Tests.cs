@@ -129,7 +129,8 @@ namespace Backend.Test
             await File.WriteAllBytesAsync(path, bytes);
 
             var kestrel = WithHost(_ => { }, Factory);
-            kestrel.UseKestrel(0);
+            // UseKestrel(0) binds the default port 5000 here, so two such tests at once collide
+            kestrel.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
             using var real = kestrel.CreateClient();
             real.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
 
@@ -203,7 +204,8 @@ namespace Backend.Test
                 builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
                 builder.UseSetting("RateLimiting:share-download:PermitLimit", "1000");
             }, Factory);
-            kestrel.UseKestrel(0);
+            // UseKestrel(0) binds the default port 5000 here, so two such tests at once collide
+            kestrel.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
             using var real = kestrel.CreateClient();
             if (!shared)
                 real.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
@@ -1091,10 +1093,9 @@ namespace Backend.Test
         }
 
         [Theory]
-        [InlineData("change")]
         [InlineData("reset")]
         [InlineData("admin")]
-        public async Task ANewPassword_ClearsTheWrongCodeCount(string how)
+        public async Task ANewPasswordByEmailOrFromAnAdmin_ClearsTheWrongCodeCount(string how)
         {
             const string changed = "Changed1Pass";
             var (email, client) = await UserAsync();
@@ -1105,9 +1106,7 @@ namespace Backend.Test
             (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
 
             HttpResponseMessage response;
-            if (how == "change")
-                response = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
-            else if (how == "reset")
+            if (how == "reset")
             {
                 (await Anonymous(_app).PostAsJsonAsync("/user/forgot-password", new { email })).StatusCode.Should().Be(HttpStatusCode.OK);
                 await SettleAsync();
@@ -1132,6 +1131,71 @@ namespace Backend.Test
             response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
 
             (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+
+        // Otherwise: guess codes, change the password, guess again, with no end
+        [Fact]
+        public async Task ChangingThePasswordWhileSignedIn_DoesNotGiveMoreCodeGuesses()
+        {
+            const string changed = "Changed1Pass";
+            var (email, client) = await UserAsync();
+            await EnableTwoFactorAsync(client);
+            Task<HttpResponseMessage> DisableAsync(HttpClient with, string password) =>
+                with.PostAsJsonAsync("/user/2fa/disable", new { password, code = "000000" });
+            for (var i = 0; i < 3; i++)
+            {
+                await WrongCodeAsync(email);
+                await DisableAsync(client, Password);
+            }
+            (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await DisableAsync(client, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            // The owner's own address has its own count
+            await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email", ("@Ip", Home), ("@Email", email));
+            for (var i = 0; i < 4; i++)
+                (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+            var change = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
+            change.StatusCode.Should().Be(HttpStatusCode.OK, await change.Content.ReadAsStringAsync());
+
+            (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await WrongCodeAsync(email, Home, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            var fresh = await LogInFreshAsync(change);
+            (await DisableAsync(fresh, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        // The client a password change answers with a new access token
+        private async Task<HttpClient> LogInFreshAsync(HttpResponseMessage change)
+        {
+            var client = Anonymous(_app);
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                "Bearer", (await ReadJsonAsync(change)).GetProperty("token").GetString());
+            return client;
+        }
+
+        [Fact]
+        public async Task UsedUpConfirmations_PointToForgotPassword_AndAResetGivesThemBack()
+        {
+            const string changed = "Changed1Pass";
+            var (email, client) = await UserAsync();
+            Task<HttpResponseMessage> ChangeAsync(HttpClient with, string current) =>
+                with.PostAsJsonAsync("/user/password", new { currentPassword = current, newPassword = "Another1Pass" });
+
+            for (var i = 0; i < 3; i++)
+                await ChangeAsync(client, Wrong);
+            var refused = await ChangeAsync(client, Password);
+            refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Contain("Forgot password");
+
+            (await Anonymous(_app).PostAsJsonAsync("/user/forgot-password", new { email })).StatusCode.Should().Be(HttpStatusCode.OK);
+            await SettleAsync();
+            var body = _emails.Sent.Last(m => m.To == email && m.Body.Contains("reset-password")).Body;
+            var token = Regex.Match(body, @"token=([A-Za-z0-9_-]{43})").Groups[1].Value;
+            (await Anonymous(_app).PostAsJsonAsync("/user/reset-password", new { token, newPassword = changed }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var owner = await LogInAsync(_app, email, changed);
+            (await ChangeAsync(owner, changed)).StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
         [Fact]
@@ -1423,6 +1487,9 @@ namespace Backend.Test
         [InlineData("2fa-known-failures")]
         [InlineData("user-zip")]
         [InlineData("user-copy")]
+        [InlineData("user-restore")]
+        [InlineData("listing")]
+        [InlineData("share-listing")]
         public void ALimitOfZero_StopsTheApiStarting(string policy)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(
@@ -1431,6 +1498,20 @@ namespace Backend.Test
             var check = () => SignupRateLimit.Validate(config, hosted: false);
 
             check.Should().Throw<InvalidOperationException>().WithMessage($"*RateLimiting:{policy}:PermitLimit*");
+        }
+
+        [Theory]
+        [InlineData("RateLimiting:listing:QueueLimit", "-1")]
+        [InlineData("RateLimiting:listing:WaitSeconds", "0")]
+        [InlineData("RateLimiting:share-listing:QueueLimit", "-1")]
+        [InlineData("RateLimiting:share-listing:WaitSeconds", "0")]
+        public void AnImpossibleQueueSetting_StopsTheApiStarting(string key, string value)
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [key] = value }).Build();
+
+            var check = () => SignupRateLimit.Validate(config, hosted: false);
+
+            check.Should().Throw<InvalidOperationException>().WithMessage($"*{key}*");
         }
 
         [Fact]

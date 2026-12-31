@@ -21,6 +21,12 @@ namespace Backend
                 return;
             }
 
+            if (args is ["check-paths", ..])
+            {
+                Environment.ExitCode = PathCheckCommand.Run(args[1..]);
+                return;
+            }
+
             var builder = WebApplication.CreateBuilder(args);
             var jwtConfig = builder.Configuration.GetSection("Jwt");
 
@@ -168,6 +174,11 @@ namespace Backend
             builder.Services.AddSingleton<ShareZipLimiter>();
             builder.Services.AddSingleton<UserZipLimiter>();
             builder.Services.AddSingleton<UserCopyLimiter>();
+            builder.Services.AddSingleton<UserRestoreLimiter>();
+            builder.Services.AddSingleton<ListingSlots>();
+            builder.Services.AddSingleton<ShareListingSlots>();
+            builder.Services.AddSingleton<ShareVisitorSlots>();
+            builder.Services.AddSingleton<OriginRefusalLog>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();
@@ -231,6 +242,7 @@ namespace Backend
             app.Logger.LogInformation("FileVault mode: {Mode}", hostedOptions.ModeName);
             SignupRateLimit.Validate(app.Configuration, hostedOptions.IsHosted);
             RequestLimits.Validate(app.Configuration);
+            TrashService.RetentionDays(app.Configuration);
             var diskSpace = app.Services.GetRequiredService<DiskSpace>();
             if (diskSpace.MaxPercent > 0)
             {

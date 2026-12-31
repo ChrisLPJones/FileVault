@@ -88,6 +88,15 @@ html, body {
     gap: 0.75rem;
 }
 
+/* The buttons keep their size; the group with the search box gives way */
+.nav-center .fm-toolbar > div:first-child {
+    flex-shrink: 0;
+}
+
+.nav-center .fm-toolbar > div:last-child {
+    min-width: 0;
+}
+
 .nav-center .toolbar .item-action {
     background-color: transparent;
     color: var(--fv-header-text);

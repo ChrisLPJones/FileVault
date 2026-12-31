@@ -143,7 +143,14 @@
 }
 
 @media (max-width: 900px) {
+  // Narrows rather than pushing past the edge when there are many buttons beside it
+  .fm-search {
+    min-width: 0;
+  }
+
   .fm-search .fm-search-input {
     width: 150px;
+    min-width: 0;
+    max-width: 100%;
   }
 }

@@ -321,6 +321,13 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     // "report.pdf" -> "report (1).pdf" until the name is free
     public static string GetUniqueName(string name, bool isDirectory, HashSet<string> taken)
     {
+        var from = 1;
+        return GetUniqueName(name, isDirectory, taken, ref from);
+    }
+
+    // Numbering starts at `from`, left at the number used (see NameSet)
+    public static string GetUniqueName(string name, bool isDirectory, HashSet<string> taken, ref int from)
+    {
         if (!taken.Contains(name))
             return name;
 
@@ -328,9 +335,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         var stem = dot > 0 ? name[..dot] : name;
         var extension = dot > 0 ? name[dot..] : "";
 
-        for (var i = 1; ; i++)
+        for (; ; from++)
         {
-            var candidate = $"{stem} ({i}){extension}";
+            var candidate = $"{stem} ({from}){extension}";
             if (!taken.Contains(candidate))
                 return candidate;
         }
@@ -425,7 +432,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     private static List<ZipEntrySource> ZipEntries(List<List<FileRecord>> trees)
     {
         var entries = new List<ZipEntrySource>();
-        var taken = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var taken = new Dictionary<string, NameSet>(StringComparer.Ordinal);
 
         foreach (var tree in trees)
         {
@@ -434,10 +441,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             {
                 var parent = item != tree[0] && item.ParentId != null && names.TryGetValue(item.ParentId, out var p) ? p + "/" : "";
                 if (!taken.TryGetValue(parent, out var siblings))
-                    taken[parent] = siblings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    taken[parent] = siblings = new NameSet(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
-                var name = GetUniqueName(SafeEntryName(item.Name), item.IsDirectory, siblings);
-                siblings.Add(name);
+                var name = siblings.Take(SafeEntryName(item.Name), item.IsDirectory);
                 names[item.Guid] = parent + name;
                 entries.Add(new ZipEntrySource(parent + name, item));
             }
@@ -605,7 +611,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         var maxItems = RequestLimits.MaxItems(config);
         var trees = new List<List<FileRecord>>();
         var rootNames = new List<string>();
-        var takenNames = await db.GetNamesInFolderAsync(destId, userId);
+        var takenNames = new NameSet(await db.GetNamesInFolderAsync(destId, userId));
         var items = 0;
         foreach (var id in RequestLimits.DistinctIds(request.SourceIds))
         {
@@ -627,8 +633,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
 
             // The copy's name, numbered if taken, and from it the longest path it will have. Checked
             // here, before any new path is built.
-            var rootName = GetUniqueName(tree[0].Name, tree[0].IsDirectory, takenNames);
-            takenNames.Add(rootName);
+            var rootName = takenNames.Take(tree[0].Name, tree[0].IsDirectory);
             var below = tree.Max(t => t.Path.Length) - tree[0].Path.Length;
             if (PathError(destPath.Length + 1 + rootName.Length + below) is { } pathError)
                 return pathError;
