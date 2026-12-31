@@ -17,30 +17,45 @@ namespace Backend.Routes
         {
             // Lists what's in the bin
             app.MapGet("/trash", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 TrashService trash,
+                ListingSlots slots,
                 DatabaseServices db) =>
             {
+                if (await Throttling.HoldSlotAsync(http, slots, user.GetUserId(), SecurityEventLog.EmailClaim(user), FileRoutes.ListingBusy) is { } busy)
+                    return busy;
                 return Results.Ok(await trash.ListAsync(db, user.GetUserId()));
             })
                 .WithTags("Recycle bin")
                 .WithSummary("List the recycle bin: deleted items, where they were, and when they'll be deleted for good")
-                .Produces<List<TrashItem>>().RequireAuthorization();
+                .Produces<List<TrashItem>>()
+                .Produces<ErrorResponse>(429).RequireAuthorization();
 
             // Puts items back where they were (or in the root if that folder is gone)
             app.MapPost("/trash/restore", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 [FromBody] RestoreRequest request,
                 TrashService trash,
+                UserRestoreLimiter restoreLimiter,
+                SecurityEventLog securityLog,
                 DatabaseServices db) =>
             {
+                using var slot = restoreLimiter.TryEnter(user.GetUserId());
+                if (slot == null)
+                {
+                    securityLog.Log(SecurityEvent.RateLimited, http, SecurityEventLog.EmailClaim(user));
+                    return Results.Json(new { error = "A restore is already running. Please wait for it to finish." }, statusCode: 429);
+                }
                 return Result(await trash.RestoreAsync(request?.Ids, db, user.GetUserId()));
             })
                 .WithTags("Recycle bin")
                 .WithSummary("Restore items to their original folder (body: { ids: [...] }); taken names get a number")
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404)
+                .Produces<ErrorResponse>(429).RequireAuthorization();
 
             // Deletes one item in the bin for good
             app.MapDelete("/trash/{id}", async (

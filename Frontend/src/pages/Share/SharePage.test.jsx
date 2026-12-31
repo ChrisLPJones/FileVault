@@ -44,3 +44,32 @@ describe("Share page download", () => {
         expect(screen.queryByRole("alert")).toBeNull();
     });
 });
+
+describe("Share page that can't be opened", () => {
+    const openRefused = async (status, error) => {
+        getPublicShareAPI.mockRejectedValue({ response: { status, data: { error } } });
+        render(
+            <MemoryRouter initialEntries={["/s/abc"]}>
+                <Routes>
+                    <Route path="/s/:token" element={<SharePage />} />
+                </Routes>
+            </MemoryRouter>
+        );
+        return await screen.findByRole("alert");
+    };
+
+    it("says to try again, not to ask for a new link, when the link is only busy", async () => {
+        const alert = await openRefused(429, "Please try again in a moment.");
+
+        expect(alert).toHaveTextContent("Please try again in a moment.");
+        expect(screen.getByRole("heading")).toHaveTextContent("Link busy");
+        expect(screen.queryByText(/new link/)).toBeNull();
+    });
+
+    it("says to ask for a new link when it has gone", async () => {
+        await openRefused(404, "Not found");
+
+        expect(screen.getByRole("heading")).toHaveTextContent("Link unavailable");
+        expect(screen.getByText(/Ask the person who shared it for a new link/)).toBeInTheDocument();
+    });
+});

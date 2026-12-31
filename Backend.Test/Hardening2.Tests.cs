@@ -1135,6 +1135,31 @@ namespace Backend.Test
         }
 
         [Fact]
+        public async Task UsedUpConfirmations_PointToForgotPassword_AndAResetGivesThemBack()
+        {
+            const string changed = "Changed1Pass";
+            var (email, client) = await UserAsync();
+            Task<HttpResponseMessage> ChangeAsync(HttpClient with, string current) =>
+                with.PostAsJsonAsync("/user/password", new { currentPassword = current, newPassword = "Another1Pass" });
+
+            for (var i = 0; i < 3; i++)
+                await ChangeAsync(client, Wrong);
+            var refused = await ChangeAsync(client, Password);
+            refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Contain("Forgot password");
+
+            (await Anonymous(_app).PostAsJsonAsync("/user/forgot-password", new { email })).StatusCode.Should().Be(HttpStatusCode.OK);
+            await SettleAsync();
+            var body = _emails.Sent.Last(m => m.To == email && m.Body.Contains("reset-password")).Body;
+            var token = Regex.Match(body, @"token=([A-Za-z0-9_-]{43})").Groups[1].Value;
+            (await Anonymous(_app).PostAsJsonAsync("/user/reset-password", new { token, newPassword = changed }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var owner = await LogInAsync(_app, email, changed);
+            (await ChangeAsync(owner, changed)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
         public async Task ChangingToATakenAddress_LooksLikeAFreeOne_AndOnlyTellsItsOwner()
         {
             var taken = NewEmail();
@@ -1423,6 +1448,9 @@ namespace Backend.Test
         [InlineData("2fa-known-failures")]
         [InlineData("user-zip")]
         [InlineData("user-copy")]
+        [InlineData("user-restore")]
+        [InlineData("listing")]
+        [InlineData("share-listing")]
         public void ALimitOfZero_StopsTheApiStarting(string policy)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(
@@ -1431,6 +1459,20 @@ namespace Backend.Test
             var check = () => SignupRateLimit.Validate(config, hosted: false);
 
             check.Should().Throw<InvalidOperationException>().WithMessage($"*RateLimiting:{policy}:PermitLimit*");
+        }
+
+        [Theory]
+        [InlineData("RateLimiting:listing:QueueLimit", "-1")]
+        [InlineData("RateLimiting:listing:WaitSeconds", "0")]
+        [InlineData("RateLimiting:share-listing:QueueLimit", "-1")]
+        [InlineData("RateLimiting:share-listing:WaitSeconds", "0")]
+        public void AnImpossibleQueueSetting_StopsTheApiStarting(string key, string value)
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [key] = value }).Build();
+
+            var check = () => SignupRateLimit.Validate(config, hosted: false);
+
+            check.Should().Throw<InvalidOperationException>().WithMessage($"*{key}*");
         }
 
         [Fact]

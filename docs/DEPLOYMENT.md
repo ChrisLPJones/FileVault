@@ -216,6 +216,9 @@ memory, so a restart clears them.
 | Folder nesting | 90 levels | not configurable |
 | Length of a path (folders and name together). Longer ones from before this limit still work, and can be moved, renamed or restored as long as they get no longer; they can't be copied without shortening | 1,024 characters | not configurable |
 | Copies running at once per signed-in account | 1 | `user-copy` (`PermitLimit` only) |
+| Restores from the recycle bin running at once per signed-in account | 1 | `user-restore` (`PermitLimit` only) |
+| Full file list and recycle bin loads running at once per account, together. Up to 8 more wait, for up to 10 seconds | 2 | `listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
+| Shared-folder pages being listed at once per share link. Up to 16 more wait, for up to 10 seconds | 2 | `share-listing` (`PermitLimit`, `QueueLimit`, `WaitSeconds`) |
 | Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 | Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
@@ -449,6 +452,23 @@ Users then log in again (with their two-factor code if they use one). Their file
 Don't change `ENCRYPTION_MASTER_KEY` by hand: use the rotation command below, or every stored file
 becomes unreadable. (The API refuses to start with a key other than the one the database is
 encrypted with, so a wrong edit stops the API instead of corrupting data.)
+
+### Checking stored folder paths
+
+Each file and folder stores its full path. Releases before this one could store a wrong path for the
+contents of a folder restored or moved together with something inside it. `check-paths` compares
+every stored path with the folder tree and prints counts only (no names or accounts):
+
+```
+docker compose run --rm api check-paths            # read-only
+docker compose run --rm api check-paths --repair   # rewrites the wrong paths, in one transaction
+```
+
+Back up first (section 3) and run the repair with the API stopped (`docker compose stop api`, then
+`docker compose up -d`); it locks the `Files` table while it runs. Only stored paths are changed:
+never names, folders, stored files or keys. An item binned on its own whose original folder has since
+been deleted for good keeps its old path on purpose, and is left alone. Items that can't be reached
+from a top-level folder are counted and not changed.
 
 ### Rotating the master key
 

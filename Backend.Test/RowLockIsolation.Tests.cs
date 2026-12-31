@@ -20,14 +20,40 @@ namespace Backend.Test
 
         private static string NewHash() => Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
 
-        private static async Task<T> Promptly<T>(Task<T> call, string what)
-        {
-            if (await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(10))) != call)
-                throw new XunitException($"{what} waited for rows locked by another user");
-            return await call;
-        }
+        // Far longer than any call needs, even on a very busy machine; only a backstop
+        private static readonly TimeSpan GiveUp = TimeSpan.FromMinutes(2);
 
-        private static Task Promptly(Task call, string what) => Promptly(call.ContinueWith(_ => true, TaskScheduler.Default), what);
+        // Watches the transaction holding the rows: a call that waits for them shows as a request it
+        // blocks, which it never lets go of, so how slow the machine is doesn't matter
+        private sealed class Watch(string connectionString, int holderSession)
+        {
+            public async Task<T> Promptly<T>(Task<T> call, string what)
+            {
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                await using var monitor = new SqlConnection(connectionString);
+                await monitor.OpenAsync();
+                while (!call.IsCompleted)
+                {
+                    await Task.WhenAny(call, Task.Delay(200));
+                    if (call.IsCompleted)
+                        break;
+                    await using var blocked = new SqlCommand(
+                        "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @Holder", monitor);
+                    blocked.Parameters.AddWithValue("@Holder", holderSession);
+                    if ((int)(await blocked.ExecuteScalarAsync())! > 0)
+                        throw new XunitException($"{what} waited for rows locked by another user");
+                    if (started.Elapsed > GiveUp)
+                        throw new XunitException($"{what} did not finish within {GiveUp}");
+                }
+                return await call;
+            }
+
+            public Task Promptly(Task call, string what) => Promptly(call.ContinueWith(done =>
+            {
+                done.GetAwaiter().GetResult(); // a failed call fails the test
+                return true;
+            }, TaskScheduler.Default), what);
+        }
 
         [Fact]
         public async Task AnotherUsersLockedRows_NeverBlockTokenSessionAndChallengeQueries()
@@ -47,6 +73,8 @@ namespace Backend.Test
             await using var holder = new SqlConnection(db.ConnectionString);
             await holder.OpenAsync();
             await using var transaction = (SqlTransaction)await holder.BeginTransactionAsync();
+            await using var spid = new SqlCommand("SELECT CAST(@@SPID AS INT)", holder, transaction);
+            var watch = new Watch(db.ConnectionString, (int)(await spid.ExecuteScalarAsync())!);
             try
             {
                 await using (var lockRows = new SqlCommand(@"
@@ -63,46 +91,50 @@ namespace Backend.Test
                 var expires = DateTime.UtcNow.AddDays(1);
 
                 // Sign-in and refresh
-                var session = await Promptly(data.CreateSessionAsync(user, "test", "127.0.0.1"), "creating a session");
+                var session = await watch.Promptly(data.CreateSessionAsync(user, "test", "127.0.0.1"), "creating a session");
                 var first = NewHash();
-                (await Promptly(data.StoreRefreshTokenAsync(user, session, first, expires), "storing a refresh token")).Should().BeTrue();
+                (await watch.Promptly(data.StoreRefreshTokenAsync(user, session, first, expires), "storing a refresh token")).Should().BeTrue();
                 var second = NewHash();
-                var rotated = await Promptly(data.ConsumeAndReplaceRefreshTokenAsync(first, second, expires, "127.0.0.1", "test"), "rotating a refresh token");
+                var rotated = await watch.Promptly(data.ConsumeAndReplaceRefreshTokenAsync(first, second, expires, "127.0.0.1", "test"), "rotating a refresh token");
                 rotated!.Valid.Should().BeTrue();
-                var lookedUp = await Promptly(data.ConsumeAndReplaceRefreshTokenAsync(first, NewHash(), expires, "127.0.0.1", "test"), "looking up a used refresh token");
+                var lookedUp = await watch.Promptly(data.ConsumeAndReplaceRefreshTokenAsync(first, NewHash(), expires, "127.0.0.1", "test"), "looking up a used refresh token");
                 lookedUp!.Valid.Should().BeFalse();
-                (await Promptly(data.GetSessionIdForTokenAsync(second), "finding a token's session")).Should().Be(session);
-                (await Promptly(data.GetActiveSessionsAsync(user), "listing sessions")).Should().NotBeEmpty();
+                (await watch.Promptly(data.GetSessionIdForTokenAsync(second), "finding a token's session")).Should().Be(session);
+                (await watch.Promptly(data.GetActiveSessionsAsync(user), "listing sessions")).Should().NotBeEmpty();
                 var seen = (DateTime?)null;
-                (await Promptly(data.ReplaceSessionTokenWithinGraceAsync(user, session, NewHash(), expires, seen), "replacing a token within grace")).Should().BeTrue();
+                (await watch.Promptly(data.ReplaceSessionTokenWithinGraceAsync(user, session, NewHash(), expires, seen), "replacing a token within grace")).Should().BeTrue();
 
                 // Signing out
-                await Promptly(data.RevokeRefreshTokenAsync(second), "revoking a refresh token");
-                await Promptly(data.RevokeOtherSessionsAsync(user, null), "signing out other sessions");
-                await Promptly(data.RevokeAllRefreshTokensAsync(user), "revoking every refresh token");
-                await Promptly(data.RevokeSessionAsync(user, session), "signing out a session");
-                (await Promptly(data.StoreRefreshTokenAsync(user, session, NewHash(), expires), "storing another refresh token")).Should().BeTrue();
+                await watch.Promptly(data.RevokeRefreshTokenAsync(second), "revoking a refresh token");
+                await watch.Promptly(data.RevokeOtherSessionsAsync(user, null), "signing out other sessions");
+                await watch.Promptly(data.RevokeAllRefreshTokensAsync(user), "revoking every refresh token");
+                await watch.Promptly(data.RevokeSessionAsync(user, session), "signing out a session");
+                (await watch.Promptly(data.StoreRefreshTokenAsync(user, session, NewHash(), expires), "storing another refresh token")).Should().BeTrue();
 
                 // Emailed links
                 var link = NewHash();
-                await Promptly(data.StoreAccountTokenAsync(user, "reset-password", link, null, expires), "storing an account token");
-                (await Promptly(data.ConsumeAccountTokenAsync("reset-password", link), "using an account token")).Should().NotBeNull();
-                await Promptly(data.CancelPendingEmailChangeAsync(user), "cancelling an email change");
-                await Promptly(data.CancelEmailChangeAndSignOutAsync(user), "cancelling an email change from the old address");
-                (await Promptly(data.ConfirmEmailChangeAsync(user, NewHash()), "confirming an email change")).Outcome
+                await watch.Promptly(data.StoreAccountTokenAsync(user, "reset-password", link, null, expires), "storing an account token");
+                (await watch.Promptly(data.ConsumeAccountTokenAsync("reset-password", link), "using an account token")).Should().NotBeNull();
+                await watch.Promptly(data.CancelPendingEmailChangeAsync(user), "cancelling an email change");
+                await watch.Promptly(data.CancelEmailChangeAndSignOutAsync(user), "cancelling an email change from the old address");
+                (await watch.Promptly(data.ConfirmEmailChangeAsync(user, NewHash()), "confirming an email change")).Outcome
                     .Should().Be(DatabaseServices.EmailChangeOutcome.Invalid);
 
                 // Two-factor sign-in challenges
                 var challenge = NewHash();
-                await Promptly(data.StoreLoginChallengeAsync(user, challenge, TimeSpan.FromMinutes(5)), "storing a login challenge");
-                (await Promptly(data.StartLoginChallengeAttemptAsync(challenge, 5), "counting a challenge attempt")).Should().Be(user);
-                (await Promptly(data.CompleteLoginChallengeAsync(challenge), "completing a challenge")).Should().BeTrue();
-                await Promptly(data.DisableTotpAsync(user), "turning two-factor off");
+                await watch.Promptly(data.StoreLoginChallengeAsync(user, challenge, TimeSpan.FromMinutes(5)), "storing a login challenge");
+                (await watch.Promptly(data.StartLoginChallengeAttemptAsync(challenge, 5), "counting a challenge attempt")).Should().Be(user);
+                (await watch.Promptly(data.CompleteLoginChallengeAsync(challenge), "completing a challenge")).Should().BeTrue();
+                await watch.Promptly(data.DisableTotpAsync(user), "turning two-factor off");
 
                 // Password change and suspension: sign out everything of this user only
-                (await Promptly(data.SetPasswordAndSignOutAsync(user, "not-a-real-hash"), "changing a password")).Success.Should().BeTrue();
-                (await Promptly(data.SetSuspendedAsync(user, true), "suspending")).Success.Should().BeTrue();
-                (await Promptly(data.SetSuspendedAsync(user, false), "unsuspending")).Success.Should().BeTrue();
+                (await watch.Promptly(data.SetPasswordAndSignOutAsync(user, "not-a-real-hash"), "changing a password")).Success.Should().BeTrue();
+                (await watch.Promptly(data.SetSuspendedAsync(user, true), "suspending")).Success.Should().BeTrue();
+                (await watch.Promptly(data.SetSuspendedAsync(user, false), "unsuspending")).Success.Should().BeTrue();
+
+                // And the watch does see a call that waits for them
+                var waits = () => watch.Promptly(data.RevokeAllRefreshTokensAsync(blocker.UserId), "revoking the blocker's tokens");
+                (await waits.Should().ThrowAsync<XunitException>()).WithMessage("*waited for rows locked*");
             }
             finally
             {

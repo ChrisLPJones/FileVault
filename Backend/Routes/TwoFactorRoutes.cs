@@ -178,7 +178,7 @@ namespace Backend.Routes
                     return refused;
 
                 if (!throttle.TryAcquire(ThrottleBucket.ConfirmCode, userId, out var retryAfter))
-                    return Throttling.TooManyAttempts(http, retryAfter, account.Email);
+                    return Throttling.TooManyAttempts(http, retryAfter, account.Email, Throttling.ConfirmationsExhausted);
 
                 if (!await twoFactor.VerifyAsync(userId, request!.Code, request.RecoveryCode))
                 {
@@ -209,7 +209,7 @@ namespace Backend.Routes
             {
                 var userId = user.GetUserId();
                 if (!throttle.TryAcquire(ThrottleBucket.ConfirmCode, userId, out var retryAfter))
-                    return Throttling.TooManyAttempts(http, retryAfter);
+                    return Throttling.TooManyAttempts(http, retryAfter, null, Throttling.ConfirmationsExhausted);
 
                 if (!await twoFactor.VerifyAsync(userId, request?.Code, null))
                 {

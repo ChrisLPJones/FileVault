@@ -11,6 +11,9 @@ namespace Backend.Routes
     public static class FileRoutes
     {
         // Error response using the result's status code (400 by default)
+        // Also for the recycle bin, which shares the limit
+        public const string ListingBusy = "Your files are already being loaded several times. Please try again in a moment.";
+
         private static IResult Error(HttpReturnResult result) =>
             Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
 
@@ -83,14 +86,19 @@ namespace Backend.Routes
 
             // Returns a list of all files stored for the authenticated user
             app.MapGet("/files", async (
+                HttpContext http,
                 ClaimsPrincipal user,
+                ListingSlots slots,
                 DatabaseServices db) =>
             {
+                if (await Throttling.HoldSlotAsync(http, slots, user.GetUserId(), SecurityEventLog.EmailClaim(user), ListingBusy) is { } busy)
+                    return busy;
                 return Results.Ok(await db.GetFilesFromDb(user.GetUserId()));
             })
                 .WithTags("Files")
                 .WithSummary("List every file and folder the user owns")
-                .Produces<List<FileModel>>().RequireAuthorization();
+                .Produces<List<FileModel>>()
+                .Produces<ErrorResponse>(429).RequireAuthorization();
 
             // Storage used, quota and upload size limit for the authenticated user
             app.MapGet("/user/usage", async (

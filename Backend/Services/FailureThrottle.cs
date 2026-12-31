@@ -160,3 +160,6 @@ public sealed class UserZipLimiter(IConfiguration config) : DownloadSlots(config
 // Copies by signed-in users, per account: each is checked against the quota and item limit on its own,
 // so one at a time by default (RateLimiting:user-copy:PermitLimit)
 public sealed class UserCopyLimiter(IConfiguration config) : DownloadSlots(config, "RateLimiting:user-copy:PermitLimit", 1);
+
+// Restores from the recycle bin, per account, for the same reason (RateLimiting:user-restore:PermitLimit)
+public sealed class UserRestoreLimiter(IConfiguration config) : DownloadSlots(config, "RateLimiting:user-restore:PermitLimit", 1);

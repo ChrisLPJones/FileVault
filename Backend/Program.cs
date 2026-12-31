@@ -21,6 +21,12 @@ namespace Backend
                 return;
             }
 
+            if (args is ["check-paths", ..])
+            {
+                Environment.ExitCode = PathCheckCommand.Run(args[1..]);
+                return;
+            }
+
             var builder = WebApplication.CreateBuilder(args);
             var jwtConfig = builder.Configuration.GetSection("Jwt");
 
@@ -168,6 +174,9 @@ namespace Backend
             builder.Services.AddSingleton<ShareZipLimiter>();
             builder.Services.AddSingleton<UserZipLimiter>();
             builder.Services.AddSingleton<UserCopyLimiter>();
+            builder.Services.AddSingleton<UserRestoreLimiter>();
+            builder.Services.AddSingleton<ListingSlots>();
+            builder.Services.AddSingleton<ShareListingSlots>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();

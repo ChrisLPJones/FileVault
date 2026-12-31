@@ -38,6 +38,8 @@ namespace Backend.Routes
             http.Response.Headers["X-Content-Type-Options"] = "nosniff";
         }
 
+        private const string ShareBusy = "This link is being opened by several people at once. Please try again in a moment.";
+
         public static void MapShareRoutes(this IEndpointRouteBuilder app)
         {
             // Creates a link to one of the user's files or folders
@@ -112,6 +114,7 @@ namespace Backend.Routes
                 HttpContext http,
                 string token,
                 DatabaseServices db,
+                ShareListingSlots slots,
                 SecurityEventLog securityLog) =>
             {
                 NoStore(http);
@@ -124,6 +127,11 @@ namespace Backend.Routes
 
                 if (resolved.Value.Share.PasswordHash != null)
                     return Results.Ok(new PublicShareInfo(PasswordRequired: true));
+
+                // Only now that the link has been checked: listing a folder is work, so a few at once per link
+                if (resolved.Value.Item.IsDirectory &&
+                    await Throttling.HoldSlotAsync(http, slots, resolved.Value.Share.Id.ToString(), null, ShareBusy) is { } busy)
+                    return busy;
 
                 return Results.Ok(await ShareService.DescribeAsync(resolved.Value, db));
             })
@@ -138,6 +146,7 @@ namespace Backend.Routes
                 HttpContext http,
                 string token,
                 DatabaseServices db,
+                ShareListingSlots slots,
                 SecurityEventLog securityLog) =>
             {
                 NoStore(http);
@@ -153,6 +162,11 @@ namespace Backend.Routes
                     securityLog.Log(SecurityEvent.ShareDenied, http, null);
                     return Error(ShareService.PasswordRejected);
                 }
+
+                // Only now that the link has been checked: listing a folder is work, so a few at once per link
+                if (resolved.Value.Item.IsDirectory &&
+                    await Throttling.HoldSlotAsync(http, slots, resolved.Value.Share.Id.ToString(), null, ShareBusy) is { } busy)
+                    return busy;
 
                 return Results.Ok(await ShareService.DescribeAsync(resolved.Value, db));
             })
