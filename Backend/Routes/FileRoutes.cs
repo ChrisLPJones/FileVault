@@ -200,11 +200,20 @@ namespace Backend.Routes
 
             // Copies files/folders into another folder (destinationId null = root)
             app.MapPost("/copy", async (
+                HttpContext http,
                 ClaimsPrincipal user,
                 [FromBody] TransferRequest request,
                 FileServices fs,
+                UserCopyLimiter copyLimiter,
+                SecurityEventLog securityLog,
                 DatabaseServices db) =>
             {
+                using var slot = copyLimiter.TryEnter(user.GetUserId());
+                if (slot == null)
+                {
+                    securityLog.Log(SecurityEvent.RateLimited, http, SecurityEventLog.EmailClaim(user));
+                    return Results.Json(new { error = "A copy is already running. Please wait for it to finish." }, statusCode: 429);
+                }
                 return Success(await fs.Copy(request, db, user.GetUserId()));
             })
                 .WithTags("Files")
@@ -213,6 +222,7 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(413)
+                .Produces<ErrorResponse>(429)
                 .Produces<ErrorResponse>(507).RequireAuthorization();
 
             // Moves a file or folder (and everything inside it) to the recycle bin

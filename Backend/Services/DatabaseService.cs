@@ -240,9 +240,10 @@ public partial class DatabaseServices
 
 
 
-    // How many levels an item and everything below it take up (a file or empty folder is 1). Counts
-    // items in the recycle bin too: a move or restore rewrites their paths with the rest.
-    public Task<int> GetTreeHeightAsync(string guid, string userId) =>
+    // How many levels an item and everything below it take up (a file or empty folder is 1), and the
+    // length of the longest path among them. Counts items in the recycle bin too: a move or restore
+    // rewrites their paths with the rest.
+    public Task<(int Height, int LongestPath)> GetTreeShapeAsync(string guid, string userId) =>
         RetryOnDeadlockAsync(async () =>
         {
             await using var connection = new SqlConnection(_connectionString);
@@ -250,16 +251,18 @@ public partial class DatabaseServices
 
             await using var command = new SqlCommand(@"
                 WITH Tree AS (
-                    SELECT GUID, 1 AS Depth FROM Files WHERE GUID = @GUID AND UserId = @UserId
+                    SELECT GUID, 1 AS Depth, DATALENGTH(FilePath) / 2 AS Length FROM Files WHERE GUID = @GUID AND UserId = @UserId
                     UNION ALL
-                    SELECT f.GUID, t.Depth + 1 FROM Files f
+                    SELECT f.GUID, t.Depth + 1, DATALENGTH(f.FilePath) / 2 FROM Files f
                     INNER JOIN Tree t ON f.ParentId = t.GUID
                     WHERE f.UserId = @UserId
                 )
-                SELECT ISNULL(MAX(Depth), 1) FROM Tree OPTION (MAXRECURSION 200);", connection);
+                SELECT ISNULL(MAX(Depth), 1), ISNULL(MAX(Length), 0) FROM Tree OPTION (MAXRECURSION 200);", connection);
             command.Parameters.AddWithValue("@GUID", guid);
             command.Parameters.AddWithValue("@UserId", userId);
-            return Convert.ToInt32(await command.ExecuteScalarAsync());
+            await using var reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            return (reader.GetInt32(0), Convert.ToInt32(reader.GetValue(1)));
         });
 
 
@@ -612,15 +615,16 @@ public partial class DatabaseServices
 
 
     // How many files and folders the user has, the recycle bin included (counted from the UserId index)
-    public async Task<int> CountItemsAsync(string userId)
-    {
-        await using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
+    public Task<int> CountItemsAsync(string userId) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
 
-        await using var command = new SqlCommand("SELECT COUNT(*) FROM Files WHERE UserId = @UserId", connection);
-        command.Parameters.AddWithValue("@UserId", userId);
-        return (int)(await command.ExecuteScalarAsync() ?? 0);
-    }
+            await using var command = new SqlCommand("SELECT COUNT(*) FROM Files WHERE UserId = @UserId", connection);
+            command.Parameters.AddWithValue("@UserId", userId);
+            return (int)(await command.ExecuteScalarAsync() ?? 0);
+        });
 
     // The folder and every folder above it (at most `maxLevels` of them)
     public Task<HashSet<string>> GetSelfAndAncestorsAsync(string guid, string userId, int maxLevels) =>

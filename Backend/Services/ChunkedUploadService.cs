@@ -64,6 +64,7 @@ public class ChunkedUploadService(
             return new HttpReturnResult(false, "MimeType is too long");
 
         var parentId = string.IsNullOrEmpty(request.ParentId) ? null : request.ParentId;
+        var parentPath = "";
         if (parentId != null)
         {
             var parent = await db.GetFolderById(parentId, userId);
@@ -71,7 +72,10 @@ public class ChunkedUploadService(
                 return new HttpReturnResult(false, "Parent folder not found");
             if (FileServices.DepthError(parent.Path, 1) is { } depthError)
                 return depthError;
+            parentPath = parent.Path;
         }
+        if (FileServices.PathError(parentPath.Length + 1 + name.Length) is { } pathError)
+            return pathError;
 
         // Uploads in progress count towards the quota, so several at once can't overfill it
         var (pendingBytes, pendingCount) = await db.GetPendingUploadsAsync(userId);
@@ -259,6 +263,13 @@ public class ChunkedUploadService(
 
             // A name already in the folder gets a number, like the normal upload
             name = FileServices.GetUniqueName(upload.FileName, false, await db.GetNamesInFolderAsync(upload.ParentId, userId));
+
+            // Checked with the name it will have, numbered if taken
+            if (FileServices.PathError(folderPath.Length + 1 + name.Length) is { } tooLong)
+            {
+                await db.ReleaseUploadAsync(upload.Id);
+                return tooLong;
+            }
 
             long size;
             await using (var input = new ChunkReadStream(this, upload))
