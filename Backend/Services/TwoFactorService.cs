@@ -101,12 +101,12 @@ public class TwoFactorService
         return token;
     }
 
-    public enum ChallengeOutcome { Success, Expired, WrongCode }
+    public enum ChallengeOutcome { Success, Expired, WrongCode, Refused }
 
     // Finish logging in. Expired covers unknown, used, timed-out and out-of-attempts challenges,
     // all of which mean "log in with your password again". WrongCode also returns the account, for the security log.
     public async Task<(ChallengeOutcome outcome, string? userId)> RedeemLoginChallengeAsync(
-        string? challengeToken, string? code, string? recoveryCode)
+        string? challengeToken, string? code, string? recoveryCode, Func<string, Task<bool>>? allowAttempt = null)
     {
         if (string.IsNullOrWhiteSpace(challengeToken) || challengeToken.Length > 100)
             return (ChallengeOutcome.Expired, null);
@@ -115,6 +115,10 @@ public class TwoFactorService
         var userId = await _db.StartLoginChallengeAttemptAsync(tokenHash, MaxChallengeAttempts);
         if (userId == null)
             return (ChallengeOutcome.Expired, null);
+
+        // The per-account limit on wrong codes, checked before this one is
+        if (allowAttempt != null && !await allowAttempt(userId))
+            return (ChallengeOutcome.Refused, userId);
 
         if (!await VerifyAsync(userId, code, recoveryCode))
             return (ChallengeOutcome.WrongCode, userId);

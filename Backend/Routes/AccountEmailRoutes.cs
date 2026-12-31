@@ -22,15 +22,18 @@ namespace Backend.Routes
             app.MapPost("/user/forgot-password", async (
                 ForgotPasswordRequest request,
                 DatabaseServices db,
-                AccountEmailService emails) =>
+                AccountEmailService emails,
+                FailureThrottle throttle) =>
             {
                 var email = request?.Email?.Trim();
                 if (string.IsNullOrEmpty(email) || email.Length > 100)
                     return Results.BadRequest(new { error = "Enter your email address" });
 
                 var user = await db.GetUserByEmail(email);
-                // A suspended account gets nothing, and the answer stays the same
-                if (user != null && !(await db.GetUserAuthStateAsync(user.Id.ToString())).Suspended)
+                // A suspended account gets nothing, and so does an address that has had its share this
+                // hour; the answer stays the same
+                if (user != null && !(await db.GetUserAuthStateAsync(user.Id.ToString())).Suspended &&
+                    throttle.TryAcquire(ThrottleBucket.AddressEmail, $"reset:{FailureThrottle.NormaliseEmail(user.Email)}", out _))
                     await emails.SendPasswordResetAsync(user, db);
 
                 return Results.Ok(new { success = ForgotPasswordReply });
@@ -65,6 +68,7 @@ namespace Backend.Routes
                 if (!result.Success)
                     return Results.BadRequest(new { error = "This reset link is invalid or has expired. Please ask for a new one." });
                 tokenGate.Evict(use.UserId);
+                await Throttling.ResetSignInLimitsAsync(http, db, use.UserId, user.Email);
 
                 // A pending email change may have been started by someone else: drop it
                 await db.CancelPendingEmailChangeAsync(use.UserId);
@@ -115,14 +119,16 @@ namespace Backend.Routes
             app.MapPost("/user/resend-verification-email", async (
                 ResendVerificationRequest request,
                 DatabaseServices db,
-                AccountEmailService emails) =>
+                AccountEmailService emails,
+                FailureThrottle throttle) =>
             {
                 var email = request?.Email?.Trim();
                 if (string.IsNullOrEmpty(email) || email.Length > 100)
                     return Results.BadRequest(new { error = "Enter your email address" });
 
                 var user = await db.GetUserByEmail(email);
-                if (user != null && !await db.IsEmailVerifiedAsync(user.Id.ToString()))
+                if (user != null && !await db.IsEmailVerifiedAsync(user.Id.ToString()) &&
+                    throttle.TryAcquire(ThrottleBucket.AddressEmail, $"verify:{FailureThrottle.NormaliseEmail(user.Email)}", out _))
                     await emails.SendVerificationAsync(user, db);
 
                 return Results.Ok(new { success = ResendReply });

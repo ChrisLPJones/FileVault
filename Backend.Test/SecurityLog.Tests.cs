@@ -385,18 +385,19 @@ namespace Backend.Test
             // A wrong current password is not a change
             (await client.PostAsJsonAsync("/user/password", new { currentPassword = "Wr0ngPassword!", newPassword = "N3wPassword!" }))
                 .StatusCode.Should().Be(HttpStatusCode.BadRequest);
-            Lines.Should().Equal($"FV_SECURITY event=login_ok user={email} ip=-");
+            Lines.Should().Equal($"FV_SECURITY event=login_ok user={email} ip=-",
+                $"FV_SECURITY event=password_check_failed user={email} ip=-");
 
             (await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = "N3wPassword!" }))
                 .StatusCode.Should().Be(HttpStatusCode.OK);
             TrackRegistered(email); // the reset below ends this session, so remove the account directly
-            Lines.Skip(1).Should().Equal($"FV_SECURITY event=password_changed user={email} ip=-");
+            Lines.Skip(2).Should().Equal($"FV_SECURITY event=password_changed user={email} ip=-");
 
             var anonymous = Anonymous(_app);
             (await anonymous.PostAsJsonAsync("/user/forgot-password", new { email })).StatusCode.Should().Be(HttpStatusCode.OK);
             var token = await WaitForResetTokenAsync(email);
             (await anonymous.PostAsJsonAsync("/user/reset-password", new { token, newPassword = "R3setPassword!" })).StatusCode.Should().Be(HttpStatusCode.OK);
-            Lines.Skip(2).Should().Equal($"FV_SECURITY event=password_changed user={email} ip=-");
+            Lines.Skip(3).Should().Equal($"FV_SECURITY event=password_changed user={email} ip=-");
 
             AssertNoneContain(_logs, Password, "N3wPassword!", "R3setPassword!", "Wr0ngPassword!", token);
         }

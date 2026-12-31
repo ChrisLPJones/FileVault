@@ -1,5 +1,7 @@
 using System.Threading.RateLimiting;
 
+using Backend.Services;
+
 namespace Backend.Routes
 {
     public static class RateLimitPolicies
@@ -20,7 +22,7 @@ namespace Backend.Routes
                         var window = TimeSpan.FromSeconds(config.GetValue($"RateLimiting:{policy}:WindowSeconds", 60));
 
                         return RateLimitPartition.GetFixedWindowLimiter(
-                            http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                            ClientIpKey.From(http.Connection.RemoteIpAddress),
                             _ => new FixedWindowRateLimiterOptions { PermitLimit = permitLimit, Window = window });
                     });
                 }

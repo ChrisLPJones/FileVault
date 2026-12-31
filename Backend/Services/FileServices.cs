@@ -1,5 +1,6 @@
 using Backend.Models;
 using System.IO.Compression;
+using System.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 
@@ -128,6 +129,11 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         if (file.Length > maxUpload)
             return new HttpReturnResult(false, $"File is larger than the {FormatBytes(maxUpload)} upload limit") { StatusCode = 413 };
 
+        // The same name rules as chunked uploads
+        var uploadName = Path.GetFileName(file.FileName)?.Trim();
+        if (!TryValidateName(uploadName, out var nameError))
+            return new HttpReturnResult(false, nameError);
+
         var quotaError = await CheckQuotaAsync(db, userId, file.Length);
         if (quotaError != null)
             return quotaError;
@@ -148,9 +154,12 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             folderPath = folder.Path;
         }
 
+        if (DepthError(folderPath, 1) is { } depthError)
+            return depthError;
+
         // A name already in the folder gets a number, like paste: "report.pdf" -> "report (1).pdf"
         var taken = await db.GetNamesInFolderAsync(string.IsNullOrEmpty(parentId) ? null : parentId, userId);
-        var fileName = GetUniqueName(Path.GetFileName(file.FileName), false, taken);
+        var fileName = GetUniqueName(uploadName, false, taken);
         var filePath = $"{folderPath}/{fileName}";
 
         var fullFilePath = Path.Combine(_storageRoot, guid); // Path to save file
@@ -209,6 +218,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             parentPath = parentFolder.Path;
         }
 
+        if (DepthError(parentPath, 1) is { } depthError)
+            return depthError;
+
         if ((await db.GetNamesInFolderAsync(request.ParentId, userId)).Contains(name))
             return HttpReturnResult.Conflict($"An item named \"{name}\" already exists here");
 
@@ -242,6 +254,16 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             : null;
         return error == null;
     }
+
+    // Folders (and the files in them) can be nested this deep. SQL Server's recursive queries stop at
+    // 100 levels, so anything deeper couldn't be deleted, renamed or downloaded.
+    public const int MaxDepth = 90;
+
+    // An error if something `height` levels tall put in the folder with this path would end up too deep
+    public static HttpReturnResult? DepthError(string parentPath, int height) =>
+        parentPath.Count(c => c == '/') + height > MaxDepth
+            ? new HttpReturnResult(false, $"Folders can't be nested more than {MaxDepth} levels deep")
+            : null;
 
     // Absolute path of a stored file on disk
     private string StoredPath(string guid) => Path.GetFullPath(Path.Combine(_storageRoot, guid));
@@ -309,67 +331,129 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
 
 
 
-    // Build a zip of the given files/folders in a temp file that is deleted when the stream closes
-    public async Task<ServiceResult<ZipDownload>> CreateZipAsync(
+    // Everything that can be refused is checked here, before the first byte of the zip is sent: the
+    // items exist, their stored files are there and their keys unwrap. WriteZipAsync then streams it.
+    public async Task<ServiceResult<ZipPlan>> PrepareZipAsync(
         List<string>? ids, DatabaseServices db, string userId)
     {
         if (ids == null || ids.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (ids.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
+        // A selected item inside another selected folder is in the zip with that folder, so no item
+        // is held twice: covered ids are not loaded, and a folder replaces trees loaded from inside it
+        var maxItems = RequestLimits.MaxItems(config);
         var trees = new List<List<FileRecord>>();
-        foreach (var id in ids.Distinct())
+        var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var items = 0;
+        foreach (var id in RequestLimits.DistinctIds(ids))
         {
-            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId) : [];
+            if (covered.Contains(id))
+                continue;
+
+            // One more than allowed is enough to know it is too much
+            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId, maxItems + 1) : [];
             if (tree.Count == 0)
                 return HttpReturnResult.NotFound("File not found.");
+            if (tree.Count > maxItems)
+                return new HttpReturnResult(false, RequestLimits.TooManyItems(maxItems));
+
+            var inTree = tree.Select(t => t.Guid).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            items -= trees.Where(t => inTree.Contains(t[0].Guid)).Sum(t => t.Count);
+            trees.RemoveAll(t => inTree.Contains(t[0].Guid));
             trees.Add(tree);
+            covered.UnionWith(inTree);
+
+            items += tree.Count;
+            if (items > maxItems)
+                return new HttpReturnResult(false, RequestLimits.TooManyItems(maxItems));
         }
 
-        var tempPath = Path.Combine(Path.GetTempPath(), $"filevault-{Guid.NewGuid()}.zip");
-        var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-            81920, FileOptions.DeleteOnClose | FileOptions.Asynchronous);
-
-        try
+        foreach (var item in trees.SelectMany(t => t).Where(t => !t.IsDirectory))
         {
-            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+            try
             {
-                var topLevelNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!File.Exists(StoredPath(item.Guid)))
+                    throw new FileNotFoundException("The stored file is missing.");
+                if (item.WrappedKey != null)
+                    CryptographicOperations.ZeroMemory(encryption.UnwrapKey(item.WrappedKey, item.Guid));
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Creating a zip failed for user {UserId}: stored file {FileGuid}", userId, item.Guid);
+                return new HttpReturnResult(false, "Error creating zip") { StatusCode = 500 };
+            }
+        }
 
-                foreach (var tree in trees)
-                {
-                    var root = tree[0];
-                    var rootName = GetUniqueName(root.Name, root.IsDirectory, topLevelNames);
-                    topLevelNames.Add(rootName);
+        var fileName = trees.Count == 1 && trees[0][0].IsDirectory ? $"{trees[0][0].Name}.zip" : "FileVault.zip";
+        return ServiceResult<ZipPlan>.Success(new ZipPlan(fileName, ZipEntries(trees)));
+    }
 
-                    foreach (var item in tree)
-                    {
-                        var entryName = item == root ? rootName : rootName + item.Path[root.Path.Length..];
+    // Entry names are built from safe versions of each item's name, unique within their folder
+    private static List<ZipEntrySource> ZipEntries(List<List<FileRecord>> trees)
+    {
+        var entries = new List<ZipEntrySource>();
+        var taken = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
-                        if (item.IsDirectory)
-                        {
-                            zip.CreateEntry(entryName + "/");
-                        }
-                        else
-                        {
-                            var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
-                            await using var source = OpenStoredFile(item);
-                            await using var entryStream = entry.Open();
-                            await source.CopyToAsync(entryStream);
-                        }
-                    }
-                }
+        foreach (var tree in trees)
+        {
+            var names = new Dictionary<string, string>(); // item id -> entry name; parents come first
+            foreach (var item in tree)
+            {
+                var parent = item != tree[0] && item.ParentId != null && names.TryGetValue(item.ParentId, out var p) ? p + "/" : "";
+                if (!taken.TryGetValue(parent, out var siblings))
+                    taken[parent] = siblings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                var name = GetUniqueName(SafeEntryName(item.Name), item.IsDirectory, siblings);
+                siblings.Add(name);
+                names[item.Guid] = parent + name;
+                entries.Add(new ZipEntrySource(parent + name, item));
+            }
+        }
+
+        return entries;
+    }
+
+    // Names stored before they were validated (e.g. "..\..\evil.txt") must not escape the folder the
+    // zip is extracted into
+    private static string SafeEntryName(string name)
+    {
+        if (name is "" or "." or "..")
+            return "_";
+
+        var safe = new StringBuilder(name.Length);
+        foreach (var c in name)
+            safe.Append(char.IsControl(c) || InvalidNameChars.Contains(c) ? '_' : c);
+        return safe.ToString();
+    }
+
+    // Stream the zip to `output` (the response), writing nothing to disk and nothing synchronously
+    // (see DeferredSyncWriteStream). Throws if anything goes wrong part way; the archive is then
+    // deliberately not closed, so what was sent doesn't end like a complete zip.
+    public async Task WriteZipAsync(ZipPlan plan, Stream output, CancellationToken ct)
+    {
+        var body = new DeferredSyncWriteStream(output);
+        var zip = await ZipArchive.CreateAsync(body, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: null, ct);
+
+        foreach (var (name, item) in plan.Entries)
+        {
+            if (item.IsDirectory)
+            {
+                zip.CreateEntry(name + "/");
+                continue;
             }
 
-            stream.Position = 0;
-            var fileName = trees.Count == 1 && trees[0][0].IsDirectory ? $"{trees[0][0].Name}.zip" : "FileVault.zip";
-            return ServiceResult<ZipDownload>.Success(new ZipDownload(stream, fileName));
+            var entry = zip.CreateEntry(name, CompressionLevel.Fastest);
+            await using var source = OpenStoredFile(item);
+            var target = await entry.OpenAsync(ct);
+            await source.CopyToAsync(target, ct);
+            await target.DisposeAsync();
+            await body.FlushAsync(ct);
         }
-        catch (Exception ex)
-        {
-            await stream.DisposeAsync();
-            logger.LogError(ex, "Creating a zip failed for user {UserId}", userId);
-            return new HttpReturnResult(false, "Error creating zip") { StatusCode = 500 };
-        }
+
+        await zip.DisposeAsync();
+        await body.FlushAsync(ct);
     }
 
 
@@ -410,6 +494,8 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     {
         if (request?.SourceIds == null || request.SourceIds.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (request.SourceIds.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         var destination = await ResolveDestinationAsync(request.DestinationId, db, userId);
         if (!destination.Ok)
@@ -420,7 +506,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         var takenNames = await db.GetNamesInFolderAsync(destId, userId);
         var toMove = new List<FileRecord>();
 
-        foreach (var id in request.SourceIds.Distinct())
+        foreach (var id in RequestLimits.DistinctIds(request.SourceIds))
         {
             var item = Guid.TryParse(id, out _) ? await db.GetItemAsync(id, userId) : null;
             if (item == null)
@@ -432,6 +518,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             if (item.IsDirectory && destId != null &&
                 (await db.GetTreeAsync(item.Guid, userId)).Any(t => t.Guid == destId))
                 return new HttpReturnResult(false, $"Can't move \"{item.Name}\" into itself");
+
+            if (DepthError(destPath, item.IsDirectory ? await db.GetTreeHeightAsync(item.Guid, userId) : 1) is { } depthError)
+                return depthError;
 
             if (!takenNames.Add(item.Name))
                 return HttpReturnResult.Conflict($"An item named \"{item.Name}\" already exists in the destination");
@@ -460,29 +549,48 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     {
         if (request?.SourceIds == null || request.SourceIds.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (request.SourceIds.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         var destination = await ResolveDestinationAsync(request.DestinationId, db, userId);
         if (!destination.Ok)
             return destination.Error;
         var (destId, destPath) = destination.Value;
 
-        // Validate everything before copying anything
+        // Validate everything before copying anything. Each selected item is copied, also one inside
+        // another selected folder, so the limit is on all the copies together.
+        var maxItems = RequestLimits.MaxItems(config);
         var trees = new List<List<FileRecord>>();
-        foreach (var id in request.SourceIds.Distinct())
+        var items = 0;
+        foreach (var id in RequestLimits.DistinctIds(request.SourceIds))
         {
-            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId) : [];
+            // One more than there is room for is enough to know it is too much
+            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId, maxItems - items + 1) : [];
             if (tree.Count == 0)
                 return HttpReturnResult.NotFound("File not found.");
+            items += tree.Count;
+            if (items > maxItems)
+                return new HttpReturnResult(false, RequestLimits.TooManyItems(maxItems));
 
             if (destId != null && tree.Any(t => t.Guid == destId))
                 return new HttpReturnResult(false, $"Can't copy \"{tree[0].Name}\" into itself");
 
+            // How many levels the tree has: the root's path is one of them
+            var height = tree.Max(t => t.Path.Count(c => c == '/')) - tree[0].Path.Count(c => c == '/') + 1;
+            if (DepthError(destPath, height) is { } depthError)
+                return depthError;
+
             trees.Add(tree);
         }
 
-        var quotaError = await CheckQuotaAsync(db, userId, trees.SelectMany(t => t).Where(t => !t.IsDirectory).Sum(t => t.Size));
+        var bytes = trees.SelectMany(t => t).Where(t => !t.IsDirectory).Sum(t => t.Size);
+        var quotaError = await CheckQuotaAsync(db, userId, bytes);
         if (quotaError != null)
             return quotaError;
+
+        var diskError = await CheckDiskAsync(bytes);
+        if (diskError != null)
+            return diskError;
 
         var takenNames = await db.GetNamesInFolderAsync(destId, userId);
         var copiedFiles = new List<string>();

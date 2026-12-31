@@ -344,7 +344,7 @@ namespace Backend.Test
         }
 
         [Fact]
-        public async Task DiskLimit_CopyIsNotChecked()
+        public async Task DiskLimit_RefusesCopies()
         {
             var disk = new FakeDiskSpace(80);
             var user = await NewUserAsync(WithDisk(disk));
@@ -354,7 +354,7 @@ namespace Backend.Test
             disk.SetUsed(disk.Total!.Value); // completely full
             var copy = await user.PostAsJsonAsync("/copy", new { sourceIds = new[] { fileId }, destinationId = folderId });
 
-            copy.StatusCode.Should().Be(HttpStatusCode.OK, await copy.Content.ReadAsStringAsync());
+            copy.StatusCode.Should().Be(HttpStatusCode.InsufficientStorage, await copy.Content.ReadAsStringAsync());
         }
 
         [Fact]
@@ -587,8 +587,7 @@ namespace Backend.Test
 
             var login = await Anonymous(factory).PostAsJsonAsync("/user/login", new LoginModel { Email = email, Password = Password });
 
-            login.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-            (await ReadJsonAsync(login)).GetProperty("emailNotVerified").GetBoolean().Should().BeTrue();
+            login.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         }
     }
 

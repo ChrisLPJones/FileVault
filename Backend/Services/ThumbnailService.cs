@@ -12,7 +12,8 @@ public class ThumbnailService(IConfiguration config, FileEncryption encryption, 
 {
     public const int MaxDimension = 256;                         // longest side, in pixels
     public const long DefaultMaxSourceBytes = 50L * 1024 * 1024; // bigger images get no thumbnail
-    private const long MaxSourcePixels = 100_000_000;            // guards against decompression bombs
+    private const long MaxSourcePixels = 64_000_000;             // guards against decompression bombs
+    private const long MaxDecodedPixels = 40_000_000;            // 4 bytes each: what one decode may take
     private const int WebpQuality = 80;
     public const string MimeType = "image/webp";
 
@@ -21,7 +22,9 @@ public class ThumbnailService(IConfiguration config, FileEncryption encryption, 
 
     // One generation per file at a time, and only a few at once (decoding is CPU and memory heavy)
     private static readonly ConcurrentDictionary<string, Lazy<Task>> InFlight = new();
-    private static readonly SemaphoreSlim Gate = new(Math.Max(1, Environment.ProcessorCount / 2));
+    private static readonly SemaphoreSlim Gate = new(Concurrency(Environment.ProcessorCount));
+
+    public static int Concurrency(int processors) => Math.Min(2, Math.Max(1, processors / 2));
 
     private readonly string _storageRoot = config.GetValue<string>("StorageRoot")
         ?? throw new InvalidOperationException("StorageRoot is not set.");
@@ -175,6 +178,9 @@ public class ThumbnailService(IConfiguration config, FileEncryption encryption, 
         // Let the decoder shrink the image where it can (JPEG decodes at 1/2, 1/4 or 1/8 cheaply),
         // keeping at least twice the final size so the resize below still looks smooth
         var decodeSize = codec.GetScaledDimensions(Math.Min(1f, 2f * maxDimension / Math.Max(width, height)));
+        // Only JPEG (and WebP) can shrink while decoding; others come out full size
+        if ((long)decodeSize.Width * decodeSize.Height > MaxDecodedPixels)
+            return null;
         var decodeInfo = new SKImageInfo(decodeSize.Width, decodeSize.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
         using var decoded = new SKBitmap(decodeInfo);
         var result = codec.GetPixels(decodeInfo, decoded.GetPixels());

@@ -9,6 +9,11 @@ public static class ClientIpKey
 {
     public const string Unknown = "unknown";
 
+    // True when the stored address text and the current address have the same key (so an IPv6
+    // client matches on its /64). A missing or unreadable address matches nothing.
+    public static bool SameClient(string? stored, IPAddress? current) =>
+        current != null && IPAddress.TryParse(stored, out var last) && From(last) == From(current);
+
     public static string From(IPAddress? address)
     {
         if (address == null)
@@ -29,7 +34,11 @@ public static class SignupRateLimit
     public static void Validate(IConfiguration config, bool hosted)
     {
         // Every policy that reads RateLimiting:*, not just sign-ups
-        var policies = hosted ? new[] { "auth", "refresh", "two-factor", "signup" } : ["auth", "refresh", "two-factor"];
+        List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "site", "email",
+            "signin-failures", "2fa-failures", "confirm-failures", "address-email",
+            "signin-known-failures", "2fa-known-failures"];
+        if (hosted)
+            policies.Add("signup");
         foreach (var (policy, name) in policies.SelectMany(p => new[] { "PermitLimit", "WindowSeconds" }.Select(n => (p, n))))
         {
             var key = $"RateLimiting:{policy}:{name}";

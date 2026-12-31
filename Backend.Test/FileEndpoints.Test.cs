@@ -297,7 +297,7 @@ namespace Backend.Test
             }
             finally
             {
-                await otherClient.DeleteAsync("/user");
+                await otherClient.CleanUpAccountAsync();
             }
         }
 
@@ -566,7 +566,7 @@ namespace Backend.Test
         {
             await AuthenticateAsync();
 
-            var response = await _client.DeleteAsync("/user");
+            var response = await _client.DeleteAccountAsync();
             var content = await response.Content.ReadAsStringAsync();
 
             response.StatusCode.Should().Be(HttpStatusCode.OK);

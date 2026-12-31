@@ -124,7 +124,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -154,7 +154,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -186,7 +186,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -205,7 +205,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -231,7 +231,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -253,8 +253,8 @@ namespace Backend.Test
             }
             finally
             {
-                await owner.Client.DeleteAsync("/user");
-                await other.Client.DeleteAsync("/user");
+                await owner.Client.CleanUpAccountAsync();
+                await other.Client.CleanUpAccountAsync();
             }
         }
 
@@ -285,7 +285,7 @@ namespace Backend.Test
             File.Exists(ThumbnailPath(kept)).Should().BeTrue();
             (await ThumbnailRowsAsync(single, inFolder, kept)).Should().Be(1);
 
-            (await client.DeleteAsync("/user")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.DeleteAccountAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
             File.Exists(ThumbnailPath(kept)).Should().BeFalse();
             (await ThumbnailRowsAsync(kept)).Should().Be(0);
         }
@@ -305,7 +305,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
     }

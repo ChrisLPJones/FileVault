@@ -42,14 +42,20 @@ public class TrashService(IConfiguration config, FileServices fs, ILogger<TrashS
     {
         if (ids == null || ids.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (ids.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         // Check everything before changing anything
         var entries = new List<FileRecord>();
-        foreach (var id in ids.Distinct())
+        foreach (var id in RequestLimits.DistinctIds(ids))
         {
             var entry = Guid.TryParse(id, out _) ? await db.GetTrashEntryAsync(id, userId) : null;
             if (entry == null)
                 return HttpReturnResult.NotFound("Item not found in the recycle bin.");
+            var folder = entry.ParentId == null ? null : await db.GetFolderById(entry.ParentId, userId);
+            var height = entry.IsDirectory ? await db.GetTreeHeightAsync(entry.Guid, userId) : 1;
+            if (FileServices.DepthError(folder?.Path ?? "", height) is { } depthError)
+                return depthError;
             entries.Add(entry);
         }
 

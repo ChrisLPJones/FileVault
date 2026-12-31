@@ -92,7 +92,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -121,7 +121,7 @@ namespace Backend.Test
             }
             finally
             {
-                await client.DeleteAsync("/user");
+                await client.CleanUpAccountAsync();
             }
         }
 
@@ -133,7 +133,7 @@ namespace Backend.Test
             (await UploadAvatarAsync(client, FakePng(1000))).StatusCode.Should().Be(HttpStatusCode.OK);
             File.Exists(AvatarPath(userId)).Should().BeTrue();
 
-            (await client.DeleteAsync("/user")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.DeleteAccountAsync()).StatusCode.Should().Be(HttpStatusCode.OK);
             File.Exists(AvatarPath(userId)).Should().BeFalse();
         }
     }

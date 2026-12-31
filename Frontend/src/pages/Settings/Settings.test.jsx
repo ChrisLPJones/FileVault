@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Settings from "./Settings";
-import { changePasswordAPI, getUsageAPI, getUserInfoAPI } from "../../api/accountAPI";
+import { changePasswordAPI, deleteAccountAPI, getUsageAPI, getUserInfoAPI } from "../../api/accountAPI";
 
 vi.mock("../../api/accountAPI", () => ({
     changePasswordAPI: vi.fn(),
@@ -42,5 +42,24 @@ describe("Settings", () => {
 
         expect(changePasswordAPI).toHaveBeenCalledOnce();
         await vi.waitFor(() => expect(screen.queryByText(/Waiting for you to confirm/)).toBeNull());
+    });
+
+    it("deletes the account only with the current password, and shows why it was refused", async () => {
+        getUserInfoAPI.mockResolvedValue({ firstName: "A", lastName: "B", email: "me@example.com", emailVerified: true });
+        getUsageAPI.mockResolvedValue({ used: 0, quota: 1000, maxUploadBytes: 1000, maxFileBytes: 1000 });
+        deleteAccountAPI.mockRejectedValue({ response: { status: 400, data: { error: "Password is incorrect" } } });
+        render(<MemoryRouter><Settings /></MemoryRouter>);
+
+        const button = await screen.findByRole("button", { name: /delete my account/i });
+        await userEvent.type(screen.getByLabelText(/to confirm/), "DELETE");
+        expect(button).toBeDisabled();
+
+        const password = screen.getByLabelText("Current password", { selector: "#delete-password" });
+        expect(password).toHaveAttribute("autocomplete", "current-password");
+        await userEvent.type(password, "wrong");
+        await userEvent.click(button);
+
+        expect(deleteAccountAPI).toHaveBeenCalledWith("wrong");
+        expect(await screen.findByText("Password is incorrect")).toBeInTheDocument();
     });
 });

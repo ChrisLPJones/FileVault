@@ -43,7 +43,7 @@ namespace Backend.Test
             finally
             {
                 await TestDatabase.ExecuteAsync(_factory, "UPDATE Users SET SuspendedAt = NULL WHERE Id = @Id", ("@Id", account.UserId));
-                (await account.Client.DeleteAsync("/user")).Dispose();
+                await account.Client.CleanUpAccountAsync();
             }
         }
 
@@ -100,7 +100,7 @@ namespace Backend.Test
             finally
             {
                 await TestDatabase.ExecuteAsync(_factory, "UPDATE Users SET SuspendedAt = NULL WHERE Id = @Id", ("@Id", account.UserId));
-                (await account.Client.DeleteAsync("/user")).Dispose();
+                await account.Client.CleanUpAccountAsync();
             }
         }
 
@@ -144,7 +144,7 @@ namespace Backend.Test
             finally
             {
                 await TestDatabase.ExecuteAsync(_factory, "UPDATE Users SET SuspendedAt = NULL WHERE Id = @Id", ("@Id", account.UserId));
-                (await account.Client.DeleteAsync("/user")).Dispose();
+                await account.Client.CleanUpAccountAsync();
             }
         }
 
@@ -187,7 +187,7 @@ namespace Backend.Test
             }
             finally
             {
-                (await account.Client.DeleteAsync("/user")).Dispose();
+                await account.Client.CleanUpAccountAsync();
             }
         }
 
@@ -218,7 +218,7 @@ namespace Backend.Test
             }
             finally
             {
-                (await account.Client.DeleteAsync("/user")).Dispose();
+                await account.Client.CleanUpAccountAsync();
             }
         }
 

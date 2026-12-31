@@ -71,13 +71,10 @@ namespace Backend.Test
             await RegisterOnlyAsync(_app, email);
             var anonymous = Anonymous(_app);
 
-            // The right password: told to confirm the address, and no tokens or cookie
+            // The right password: refused like a wrong one, with no tokens or cookie
             var blocked = await anonymous.PostAsJsonAsync("/user/login", new LoginModel { Email = email, Password = Password });
-            blocked.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-            var body = await ReadJsonAsync(blocked);
-            body.GetProperty("emailNotVerified").GetBoolean().Should().BeTrue();
-            body.GetProperty("error").GetString().Should().Be("Please confirm your email address first");
-            body.TryGetProperty("success", out _).Should().BeFalse();
+            blocked.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await blocked.Content.ReadAsStringAsync()).Should().Be("{\"error\":\"Invalid email or password\"}");
             blocked.Headers.Contains("Set-Cookie").Should().BeFalse();
 
             // A wrong password gives the usual answer, revealing nothing about the account

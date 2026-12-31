@@ -127,7 +127,7 @@ namespace Backend.Test
                 // Exactly the first of this round's two accounts is the only administrator
                 await _db.ExecuteAsync("UPDATE Users SET IsAdmin = CASE WHEN Id = @Id THEN 1 ELSE 0 END", ("@Id", admin.UserId));
 
-                var responses = await Task.WhenAll(admin.Client.DeleteAsync("/user"), SetAdminAsync(admin.Client, other.UserId, true));
+                var responses = await Task.WhenAll(admin.Client.DeleteAccountAsync(), SetAdminAsync(admin.Client, other.UserId, true));
 
                 // The grant may land before the delete (the delete then succeeds) or after (the delete is
                 // refused). Either way somebody is always an administrator.

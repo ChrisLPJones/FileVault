@@ -236,7 +236,7 @@ namespace Backend.Test
             var (email, userId) = await RegisterAsync(factory, client, verified: false);
             _unverified.Add((factory, userId));
 
-            (await LoginAsync(client, email)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            (await LoginAsync(client, email)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
             (await StoredLoginAsync(factory, userId)).Should().Be(((string?)null, false));
         }
 

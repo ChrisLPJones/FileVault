@@ -119,6 +119,11 @@ namespace Backend.Services
             var identifier = user.Identifier;
             var userRecord = await db.GetUserByEmail(identifier);
 
+            // SQL Server treats some other spellings as equal (e.g. full-width letters). Only the address
+            // itself counts, so the failure limit, which is per address as typed, can't be multiplied.
+            if (userRecord != null && !string.Equals(userRecord.Email.Trim(), identifier.Trim(), StringComparison.OrdinalIgnoreCase))
+                userRecord = null;
+
             if (userRecord == null)
             {
                 // Spend the same time as a real check so response timing doesn't reveal which accounts exist

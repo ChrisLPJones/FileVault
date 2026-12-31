@@ -137,19 +137,28 @@ namespace Backend.Routes
                 ClaimsPrincipal user,
                 [FromBody] ZipDownloadRequest request,
                 FileServices fs,
+                ILoggerFactory loggers,
+                UserZipLimiter zipLimiter,
                 DatabaseServices db) =>
             {
                 http.Response.Headers["X-Content-Type-Options"] = "nosniff";
-                var zip = await fs.CreateZipAsync(request?.Ids, db, user.GetUserId());
+                var slot = zipLimiter.TryEnter(user.GetUserId());
+                if (slot == null)
+                    return Results.Json(new { error = "You already have zip downloads running. Please wait for one to finish." },
+                        statusCode: 429);
+                http.Response.RegisterForDispose(slot); // given back when the request ends, however it ends
+
+                var zip = await fs.PrepareZipAsync(request?.Ids, db, user.GetUserId());
                 if (!zip.Ok)
                     return Error(zip.Error);
 
-                return Results.File(zip.Value.Stream, "application/zip", zip.Value.FileName);
+                return ZipResults.Zip(http, fs, zip.Value, loggers.CreateLogger(nameof(FileRoutes)));
             })
                 .WithTags("Files")
                 .WithSummary("Download files and folders as one zip")
                 .Produces(200, contentType: "application/zip")
                 .Produces<ErrorResponse>(400)
+                .Produces<ErrorResponse>(429)
                 .Produces<ErrorResponse>(404).RequireAuthorization();
 
             // Renames a file or folder
@@ -198,7 +207,8 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(404)
-                .Produces<ErrorResponse>(413).RequireAuthorization();
+                .Produces<ErrorResponse>(413)
+                .Produces<ErrorResponse>(507).RequireAuthorization();
 
             // Moves a file or folder (and everything inside it) to the recycle bin
             app.MapDelete("/delete/{fileId}", async (
@@ -219,6 +229,7 @@ namespace Backend.Routes
                 ClaimsPrincipal user,
                 [FromBody] DeleteRequest request,
                 TrashService trash,
+                IConfiguration config,
                 DatabaseServices db) =>
             {
                 var userId = user.GetUserId();
@@ -244,8 +255,11 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = "Invalid ids format" });
                 }
 
+                if (ids.Count > RequestLimits.MaxIds(config))
+                    return Results.BadRequest(new { error = RequestLimits.TooManyIds(RequestLimits.MaxIds(config)) });
+
                 var failed = new List<string>();
-                foreach (var fileId in ids.Distinct())
+                foreach (var fileId in RequestLimits.DistinctIds(ids))
                 {
                     // Skip items already gone or in the bin, e.g. a child of a folder deleted earlier in this request
                     if (await db.GetItemAsync(fileId, userId) == null)

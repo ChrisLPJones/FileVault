@@ -34,6 +34,7 @@ namespace Backend.Routes
                 AuthServices auth,
                 FileServices fs,
                 AccountEmailService emails,
+                FailureThrottle throttle,
                 HostedOptions hosted) =>
             {
                 var user = await ReadJsonAsync<UserModel>(request);
@@ -49,23 +50,31 @@ namespace Backend.Routes
                 if (validationError != null)
                     return Results.BadRequest(new { error = validationError });
 
-                if (await db.UserExistsByEmail(user.Email))
-                    return Results.BadRequest(new { error = "Email already exists" });
-
                 user.LastName = user.LastName?.Trim() ?? "";
-                if (await auth.HashAndRegisterUser(user, db, hosted) == RegisterResult.SignupsPaused)
+                var outcome = await auth.HashAndRegisterUser(user, db, hosted);
+                if (outcome == RegisterResult.SignupsPaused)
                 {
                     request.HttpContext.Response.Headers.RetryAfter = "3600";
                     return Results.Json(new { error = "New sign-ups are paused for a while. Please try again later." }, statusCode: 429);
                 }
 
-                // Starter folders (Documents, Pictures, Music, Videos) for the new account
-                var created = await db.GetUserByEmail(user.Email.Trim());
-                if (created != null)
+                // A taken address gets the same answer as a new one, so sign-up can't be used to find
+                // accounts; its owner is told by email instead
+                var found = await db.GetUserByEmail(user.Email.Trim().ToLowerInvariant());
+                if (found != null)
                 {
-                    await fs.CreateDefaultFoldersAsync(db, created.Id.ToString());
-                    // Ask them to confirm the address (they can't sign in until they have)
-                    await emails.SendVerificationAsync(created, db);
+                    if (outcome == RegisterResult.Created)
+                    {
+                        // Starter folders (Documents, Pictures, Music, Videos) for the new account
+                        await fs.CreateDefaultFoldersAsync(db, found.Id.ToString());
+                        // Ask them to confirm the address (they can't sign in until they have)
+                        await emails.SendVerificationAsync(found, db);
+                    }
+                    else if (!(await db.GetUserAuthStateAsync(found.Id.ToString())).Suspended &&
+                             throttle.TryAcquire(ThrottleBucket.AddressEmail, $"signup:{FailureThrottle.NormaliseEmail(found.Email)}", out _))
+                    {
+                        emails.SendAlreadyRegisteredNotice(found.Email);
+                    }
                 }
 
                 return Results.Ok(new { success = $"User {$"{user.FirstName.Trim()} {user.LastName}".Trim()} registered" });
@@ -82,6 +91,7 @@ namespace Backend.Routes
                 AuthServices auth,
                 DatabaseServices db,
                 TwoFactorService twoFactor,
+                FailureThrottle throttle,
                 SecurityEventLog securityLog) =>
             {
                 var login = await ReadJsonAsync<LoginModel>(http.Request);
@@ -91,16 +101,28 @@ namespace Backend.Routes
                     string.IsNullOrWhiteSpace(login.Password))
                     return Results.BadRequest(new { error = "Invalid JSON" });
 
+                // Failures are limited per submitted address, whether or not it has an account. From the
+                // address the owner last signed in from there is a separate, higher limit, so strangers
+                // can't lock them out.
+                var account = FailureThrottle.NormaliseEmail(login.Identifier);
+                var (bucket, throttleKey) = Throttling.SignInKey(ThrottleBucket.SignIn, ThrottleBucket.SignInKnownAddress,
+                    account, await db.GetLastLoginIpByEmailAsync(login.Identifier), http.Connection.RemoteIpAddress);
+                if (!throttle.TryAcquire(bucket, throttleKey, out var retryAfter))
+                    return Throttling.TooManyAttempts(http, retryAfter, (await db.GetUserByEmail(login.Identifier))?.Email ?? SecurityEventLog.UnknownUser);
+
                 var (userRecord, foundAccount) = await auth.CheckLoginAsync(login, db);
-                if (userRecord == null)
+
+                // An unconfirmed address gets exactly the answer a wrong password gets, and the attempt
+                // stays counted: otherwise signing up with someone's address and then signing in would
+                // tell whether it already had an account
+                if (userRecord == null || !await db.IsEmailVerifiedAsync(userRecord.Id.ToString()))
                 {
                     securityLog.Log(SecurityEvent.LoginFailed, http, foundAccount?.Email ?? SecurityEventLog.UnknownUser);
                     return Results.Json(new { error = "Invalid email or password" }, statusCode: 401);
                 }
 
-                // Only after the password matched, so this doesn't reveal anything about other accounts
-                if (!await db.IsEmailVerifiedAsync(userRecord.Id.ToString()))
-                    return Results.Json(new { error = "Please confirm your email address first", emailNotVerified = true }, statusCode: 403);
+                throttle.Reset(ThrottleBucket.SignIn, account);
+                throttle.Reset(bucket, throttleKey);
 
                 // Also only after the password matched. No challenge is issued and nothing is recorded.
                 if ((await db.GetUserAuthStateAsync(userRecord.Id.ToString())).Suspended)
@@ -267,11 +289,10 @@ namespace Backend.Routes
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
 
-                if (string.IsNullOrEmpty(request?.CurrentPassword) ||
-                    !BCrypt.Net.BCrypt.Verify(request.CurrentPassword, account.Password))
-                    return Results.BadRequest(new { error = "Current password is incorrect" });
+                if (Throttling.CheckCurrentPassword(http, userId, account, request?.CurrentPassword, "Current password is incorrect") is { } refused)
+                    return refused;
 
-                var passwordError = AuthServices.ValidatePassword(request.NewPassword);
+                var passwordError = AuthServices.ValidatePassword(request!.NewPassword);
                 if (passwordError != null || request.NewPassword is null)
                     return Results.BadRequest(new { error = passwordError ?? "New password is required" });
 
@@ -281,6 +302,7 @@ namespace Backend.Routes
                 if (!result.Success)
                     return Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
                 tokenGate.Evict(userId);
+                await Throttling.ResetSignInLimitsAsync(http, db, userId, account.Email);
 
                 // A pending email change was started with the old password: drop it
                 await db.CancelPendingEmailChangeAsync(userId);
@@ -293,7 +315,8 @@ namespace Backend.Routes
                 .WithTags("Account")
                 .WithSummary("Change password (ends other sessions and stops their access tokens working, returns a new access token)")
                 .Produces<TokenUpdateResponse>()
-                .Produces<ErrorResponse>(400).RequireAuthorization();
+                .Produces<ErrorResponse>(400)
+                .Produces<ErrorResponse>(429).RequireAuthorization();
 
             // Deletes the authenticated user's account and all their files (409 for the last administrator)
             app.MapDelete("/user", async (
@@ -303,8 +326,14 @@ namespace Backend.Routes
                 AccountDeletionService deletion) =>
             {
                 var userId = user.GetUserId();
-                if (await db.GetUserByUserId(userId) == null)
+                var account = await db.GetUserByUserId(userId);
+                if (account == null)
                     return Results.NotFound(new { error = "User not found" });
+
+                // Deleting is for good: a stolen token or an unattended session mustn't be enough
+                var password = (await ReadJsonAsync<DeleteAccountRequest>(http.Request))?.Password;
+                if (Throttling.CheckCurrentPassword(http, userId, account, password, "Password is incorrect") is { } refused)
+                    return refused;
 
                 var response = await deletion.DeleteAsync(userId);
                 if (!response.Success)
@@ -316,8 +345,11 @@ namespace Backend.Routes
                 return Results.Ok(new { response.Message });
             })
                 .WithTags("Account")
-                .WithSummary("Delete the account and every stored file")
+                .WithSummary("Delete the account and every stored file (body: { password })")
+                .Accepts<DeleteAccountRequest>("application/json")
                 .Produces(200)
+                .Produces<ErrorResponse>(400)
+                .Produces<ErrorResponse>(429)
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(409).RequireAuthorization();
 
