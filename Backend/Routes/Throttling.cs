@@ -39,7 +39,7 @@ namespace Backend.Routes
         // After a new password: clear the account's counts of failed sign-ins and passwords. The counts of
         // wrong codes are cleared only when the password came by email or from an administrator (codes):
         // otherwise whoever knows the password could change it between rounds of guessing codes.
-        public static async Task ResetSignInLimitsAsync(HttpContext http, DatabaseServices db, string userId, string email, bool codes = true)
+        public static async Task ResetSignInLimitsAsync(HttpContext http, DatabaseServices db, string userId, string email, bool codes)
         {
             var throttle = http.RequestServices.GetRequiredService<FailureThrottle>();
             var account = FailureThrottle.NormaliseEmail(email);
@@ -55,7 +55,8 @@ namespace Backend.Routes
             {
                 var address = ClientIpKey.From(lastIp);
                 throttle.Reset(ThrottleBucket.SignInKnownAddress, $"{account}|{address}");
-                throttle.Reset(ThrottleBucket.TwoFactorKnownAddress, $"{userId}|{address}");
+                if (codes)
+                    throttle.Reset(ThrottleBucket.TwoFactorKnownAddress, $"{userId}|{address}");
             }
         }
 

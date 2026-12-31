@@ -68,7 +68,7 @@ namespace Backend.Routes
                 if (!result.Success)
                     return Results.BadRequest(new { error = "This reset link is invalid or has expired. Please ask for a new one." });
                 tokenGate.Evict(use.UserId);
-                await Throttling.ResetSignInLimitsAsync(http, db, use.UserId, user.Email);
+                await Throttling.ResetSignInLimitsAsync(http, db, use.UserId, user.Email, codes: true);
 
                 // A pending email change may have been started by someone else: drop it
                 await db.CancelPendingEmailChangeAsync(use.UserId);

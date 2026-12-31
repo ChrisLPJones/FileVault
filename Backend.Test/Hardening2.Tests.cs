@@ -1147,11 +1147,17 @@ namespace Backend.Test
             }
             (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             (await DisableAsync(client, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            // The owner's own address has its own count
+            await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email", ("@Ip", Home), ("@Email", email));
+            for (var i = 0; i < 4; i++)
+                (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
 
             var change = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
             change.StatusCode.Should().Be(HttpStatusCode.OK, await change.Content.ReadAsStringAsync());
 
             (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await WrongCodeAsync(email, Home, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             var fresh = await LogInFreshAsync(change);
             (await DisableAsync(fresh, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         }

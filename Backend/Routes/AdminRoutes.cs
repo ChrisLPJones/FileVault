@@ -204,7 +204,7 @@ namespace Backend.Routes
 
                 tokenGate.Evict(id.ToString());
                 if (await db.GetUserByUserId(id.ToString()) is { } changed)
-                    await Throttling.ResetSignInLimitsAsync(http, db, id.ToString(), changed.Email);
+                    await Throttling.ResetSignInLimitsAsync(http, db, id.ToString(), changed.Email, codes: true);
                 Audit(http, "set-password", id.ToString()); // never the password itself
                 return Results.Ok(new { success = "Password set; the user has been signed out everywhere" });
             })
