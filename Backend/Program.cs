@@ -178,6 +178,7 @@ namespace Backend
             builder.Services.AddSingleton<ListingSlots>();
             builder.Services.AddSingleton<ShareListingSlots>();
             builder.Services.AddSingleton<ShareVisitorSlots>();
+            builder.Services.AddSingleton<OriginRefusalLog>();
             // First: it must finish (or stop the start) before requests are served and before the cleanup loop runs
             builder.Services.AddHostedService<MasterKeyGuard>();
             builder.Services.AddHostedService<StorageCleanupService>();

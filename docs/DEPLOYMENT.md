@@ -204,6 +204,11 @@ Other API settings can be passed as environment variables on the `api` service u
 `RateLimiting__auth__PermitLimit` or `TwoFactor__Issuer` (the name shown in authenticator apps).
 See `Backend/appsettings.json` for the full list and defaults.
 
+**Recycle bin retention.** `Storage__TrashRetentionDays` (default 30) must be a whole number from 1
+to 36500, or unset: the API refuses to start on anything else. Earlier releases accepted 0, which
+emptied the bin at the next cleanup; remove such a setting or give it a number of days before
+upgrading.
+
 **Limits.** Settings are in `appsettings.json`, or on the `api` service as `Section__Key` environment
 variables. A rate limit of 0 does not turn it off: the API refuses to start. All counts are held in
 memory, so a restart clears them.
@@ -215,7 +220,6 @@ memory, so a restart clears them.
 | Wrong two-factor codes at sign-in for one account | 20 per hour | `2fa-failures` |
 | The same from the address the account last signed in from | 50 per hour | `2fa-known-failures` |
 | Wrong password (or authenticator code) while signed in, per account: change password or email, two-factor settings, delete account. Passwords and codes are counted separately | 10 per 15 minutes | `confirm-failures` |
-| A new password clears the password counts above. The code counts are cleared only by an emailed reset or an administrator setting the password, not by changing it while signed in | | |
 | Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up", email-change link or "someone tried to use your address"). Extra ones are silently not sent | 5 per hour | `address-email` |
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
 | Zip downloads running at once per signed-in account | 2 | `user-zip` (`PermitLimit` only) |
@@ -232,8 +236,13 @@ memory, so a restart clears them.
 "The address the account last signed in from" is matched like the other per-address limits (an IPv6
 address on its /64), so someone guessing from elsewhere can't lock the owner out. It relies on the
 API seeing real client addresses (`BEHIND_HTTPS_PROXY=true`, section 1). If every visitor appears to
-come from the proxy's address, everyone gets the higher limits instead of the ordinary ones. A new
-password (changed, reset or set by an administrator) clears the account's sign-in and code counts.
+come from the proxy's address, everyone gets the higher limits instead of the ordinary ones.
+
+A new password clears the account's password counts. The code counts are cleared only by an emailed
+reset or an administrator setting the password, not by changing it while signed in.
+
+The one-at-a-time share listing per visitor is by client address too: behind a proxy that doesn't
+pass client addresses on, all visitors of a link count as one.
 
 Sign-up, sign-in and changing the email address answer the same whether or not an address already
 has an account: its owner is told by email instead. With no mail server (self-hosted without
@@ -690,7 +699,8 @@ to DB-IP, MaxMind or anyone else. Without a database the location shows "Unknown
    downloads this month's `dbip-city-lite-YYYY-MM.mmdb.gz` from `download.db-ip.com` (last month's if
    it is not published yet), checks it is a valid gzip and database, and installs it atomically as
    `dbip-city-lite.mmdb` in the `geoip_data` volume (about 125 MB; the API loads it into memory). It
-   re-checks weekly (6 hours after a failed download) and downloads only when a newer month is available.
+   checks again every 6 hours until this month's file is installed (keeping last month's meanwhile),
+   then weekly.
 2. The API mounts the volume read-only (`GeoIp__CityDatabasePath` is `/data/geoip/dbip-city-lite.mmdb`),
    prefers it, and picks up a replaced file within the hour.
 3. To turn it off, run `docker compose --profile geoip-dbip down` (or `stop geoipupdate-dbip`) and

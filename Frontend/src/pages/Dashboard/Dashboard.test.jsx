@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Dashboard from "./Dashboard";
 import { markOpenedAPI } from "../../api/favouritesAPI";
 import { downloadFile } from "../../api/downloadFileAPI";
+import { getAllFilesAPI } from "../../api/getAllFilesAPI";
 
 // Recent should only list files the user actually opened (double-click, Enter, Open) or
 // downloaded, not every file that was selected and so shown in the details pane.
@@ -33,12 +34,13 @@ vi.mock("../../hooks/useUserProfile", () => ({
 }));
 
 const renderDashboard = async (entry = "/dashboard", firstFile = "notes.txt") => {
-    render(
+    const view = render(
         <MemoryRouter initialEntries={[entry]}>
             <Dashboard />
         </MemoryRouter>
     );
     await screen.findByText(firstFile, { selector: ".file-name" });
+    return view;
 };
 
 const tile = (name) => screen.getByText(name, { selector: ".file-name" }).closest(".file-item-container");
@@ -215,5 +217,62 @@ describe("Folder in the address", () => {
         await renderDashboard("/dashboard?folder=%2FDocs", "inside.txt");
         expect(document.querySelector(".breadcrumb")).toHaveTextContent("Docs");
         expect(screen.queryByText("notes.txt", { selector: ".file-name" })).toBeNull();
+    });
+});
+
+describe("Reloading the list", () => {
+    const newer = { _id: "f9", name: "new.txt", isDirectory: false, path: "/new.txt", size: 1, updatedAt: "2026-01-04T00:00:00Z" };
+    const refresh = () => userEvent.click(screen.getByTitle("Refresh"));
+
+    // Reloads after the first one wait to be answered by hand
+    const holdReloads = () => {
+        const held = [];
+        getAllFilesAPI.mockImplementation(() => new Promise((resolve, reject) => held.push({ resolve, reject })));
+        return held;
+    };
+    afterEach(() => getAllFilesAPI.mockImplementation(async () => ({ data: files })));
+
+    it("runs one at a time, and ends with what was asked for after the last change", async () => {
+        await renderDashboard();
+        const held = holdReloads();
+        getAllFilesAPI.mockClear();
+
+        await refresh();
+        await refresh();
+        await refresh();
+        await refresh();
+        expect(getAllFilesAPI).toHaveBeenCalledTimes(1);
+
+        await act(async () => held[0].resolve({ data: files }));
+        expect(getAllFilesAPI).toHaveBeenCalledTimes(2);
+        await act(async () => held[1].resolve({ data: [...files, newer] }));
+        expect(await screen.findByText("new.txt", { selector: ".file-name" })).toBeInTheDocument();
+        expect(getAllFilesAPI).toHaveBeenCalledTimes(2);
+    });
+
+    it("isn't stopped by a failed reload", async () => {
+        await renderDashboard();
+        const held = holdReloads();
+
+        await refresh();
+        await act(async () => held[0].reject(new Error("Too busy")));
+        expect(screen.getByRole("alert")).toHaveTextContent("Too busy");
+        await refresh();
+        await act(async () => held[1].resolve({ data: [...files, newer] }));
+
+        expect(await screen.findByText("new.txt", { selector: ".file-name" })).toBeInTheDocument();
+    });
+
+    it("asks for nothing more once the page has gone", async () => {
+        const { unmount } = await renderDashboard();
+        const held = holdReloads();
+        getAllFilesAPI.mockClear();
+        await refresh();
+        await refresh();
+
+        unmount();
+        await act(async () => held[0].resolve({ data: files }));
+
+        expect(getAllFilesAPI).toHaveBeenCalledTimes(1);
     });
 });

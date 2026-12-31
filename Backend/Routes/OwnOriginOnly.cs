@@ -3,6 +3,32 @@ using Microsoft.Net.Http.Headers;
 
 namespace Backend.Routes
 {
+    // Says which origin was refused, so a wrong FRONTEND_URL is easy to spot. Anyone can cause a
+    // refusal, so at most one line a minute, holding only characters that can't forge another.
+    public sealed class OriginRefusalLog(ILogger<OriginRefusalLog> logger, TimeProvider time)
+    {
+        private const int MaxLength = 120;
+        private readonly object _gate = new();
+        private DateTimeOffset _next = DateTimeOffset.MinValue;
+
+        public void Refused(string path, string origin)
+        {
+            lock (_gate)
+            {
+                var now = time.GetUtcNow();
+                if (now < _next)
+                    return;
+                _next = now.AddMinutes(1);
+            }
+            logger.LogWarning("Refused {Path} from origin {Origin}: it is neither in Cors:AllowedOrigins (FRONTEND_URL) " +
+                "nor the address the request was sent to (further refusals within a minute aren't logged)",
+                Clean(path), Clean(origin));
+        }
+
+        public static string Clean(string text) => new(text.Take(MaxLength)
+            .Select(c => char.IsAsciiLetterOrDigit(c) || "-._:/[]".Contains(c) ? c : '?').ToArray());
+    }
+
     // For the endpoints that act on the refresh cookie alone (refresh, logout): refuses a browser
     // request from another site. Allowed: no Origin header (not a browser), an origin listed in
     // Cors:AllowedOrigins, or the address the request itself was sent to (the app and API served
@@ -15,9 +41,12 @@ namespace Backend.Routes
                 var http = context.HttpContext;
                 var configured = http.RequestServices.GetRequiredService<IConfiguration>()
                     .GetSection("Cors:AllowedOrigins").Get<string[]>();
-                return IsAllowed(http.Request, configured)
-                    ? await next(context)
-                    : Results.Json(new { error = "This request came from a site that isn't allowed" }, statusCode: 403);
+                if (IsAllowed(http.Request, configured))
+                    return await next(context);
+
+                http.RequestServices.GetRequiredService<OriginRefusalLog>()
+                    .Refused(http.Request.Path, http.Request.Headers.Origin.ToString());
+                return Results.Json(new { error = "This request came from a site that isn't allowed" }, statusCode: 403);
             });
 
         public static bool IsAllowed(HttpRequest request, string[]? configured)
@@ -34,8 +63,9 @@ namespace Backend.Routes
             if (!Uri.TryCreate(sent.ToString(), UriKind.Absolute, out var origin)) // includes "null"
                 return false;
 
+            // Host names in punycode form, as browsers send them, however the list spells them
             if (configured.Any(entry => Uri.TryCreate(entry, UriKind.Absolute, out var allowed) &&
-                    Uri.Compare(origin, allowed, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0))
+                    origin.Scheme == allowed.Scheme && origin.Port == allowed.Port && SameName(origin, allowed)))
                 return true;
 
             // The host the request was addressed to, or the one a proxy says it was. The scheme isn't
@@ -47,7 +77,10 @@ namespace Backend.Routes
         // A Host header without a port may have had it dropped by a proxy (nginx's $host does), so
         // only the name is compared then
         private static bool SameHost(Uri origin, HostString host) =>
-            host.HasValue && string.Equals(origin.Host, host.Host, StringComparison.OrdinalIgnoreCase) &&
-            (host.Port == null || origin.Port == host.Port);
+            host.HasValue && Uri.TryCreate($"http://{host.Value}", UriKind.Absolute, out var address) &&
+            SameName(origin, address) && (host.Port == null || origin.Port == host.Port);
+
+        private static bool SameName(Uri one, Uri other) =>
+            string.Equals(one.IdnHost, other.IdnHost, StringComparison.OrdinalIgnoreCase);
     }
 }

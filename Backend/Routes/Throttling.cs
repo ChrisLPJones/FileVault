@@ -62,8 +62,11 @@ namespace Backend.Routes
 
         // For the confirmations made while signed in. A stolen session can use up the attempts, so the
         // answer says how the owner gets back in: a reset ends every session and clears the count.
-        public const string ConfirmationsExhausted =
-            "Too many attempts. Please try again later, or use \"Forgot password\" to set a new password.";
+        // With no mail server there is no reset email to ask for
+        public static string ConfirmationsExhausted(HttpContext http) =>
+            http.RequestServices.GetRequiredService<IEmailSender>() is LogEmailSender
+                ? "Too many attempts. Please try again later, or ask an administrator to set a new password."
+                : "Too many attempts. Please try again later, or use \"Forgot password\" to set a new password.";
 
         // Checks the signed-in user's current password against the failure limit. Null when it is
         // right; otherwise the response to send (429, or 400 with `wrongMessage`).
@@ -72,7 +75,7 @@ namespace Backend.Routes
         {
             var throttle = http.RequestServices.GetRequiredService<FailureThrottle>();
             if (!throttle.TryAcquire(ThrottleBucket.ConfirmPassword, userId, out var retryAfter))
-                return TooManyAttempts(http, retryAfter, account.Email, ConfirmationsExhausted);
+                return TooManyAttempts(http, retryAfter, account.Email, ConfirmationsExhausted(http));
 
             if (string.IsNullOrEmpty(password) || !BCrypt.Net.BCrypt.Verify(password, account.Password))
             {

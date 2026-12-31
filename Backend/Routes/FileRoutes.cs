@@ -10,10 +10,10 @@ namespace Backend.Routes
     // the exception handler in Program.cs.
     public static class FileRoutes
     {
-        // Error response using the result's status code (400 by default)
         // Also for the recycle bin, which shares the limit
         public const string ListingBusy = "Your files are already being loaded several times. Please try again in a moment.";
 
+        // Error response using the result's status code (400 by default)
         private static IResult Error(HttpReturnResult result) =>
             Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
 

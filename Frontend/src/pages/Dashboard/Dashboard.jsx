@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE_URL, getErrorMessage } from "../../api/api";
 import { markOpenedAPI, setFavouriteAPI } from "../../api/favouritesAPI";
 import { UsageProvider, useUsage } from "../../contexts/UsageContext";
@@ -8,6 +8,7 @@ import { deleteAPI } from "../../api/deleteAPI";
 import { downloadFile } from "../../api/downloadFileAPI";
 import { copyItemAPI, moveItemAPI } from "../../api/fileTransferAPI";
 import { getAllFilesAPI } from "../../api/getAllFilesAPI";
+import { latestRunner } from "../../utils/latestRunner";
 import { renameAPI } from "../../api/renameAPI";
 import "./Dashboard.scss";
 import FileManager from "../../FileManager/FileManager";
@@ -26,7 +27,9 @@ const fileUploadConfig = {
 function DashboardPage() {
     // The file toolbar goes in the middle of the top bar
     const headerSlot = useHeaderSlot();
-    const [isLoading, setIsLoading] = useState(true);
+    const [firstLoad, setFirstLoad] = useState(true);
+    const [actions, setActions] = useState(0); // how many are still running
+    const isLoading = firstLoad || actions > 0;
     const [files, setFiles] = useState([]);
     const [error, setError] = useState(null);
     const { usage, refreshUsage } = useUsage();
@@ -41,19 +44,28 @@ function DashboardPage() {
         return () => clearTimeout(timer);
     }, [notice]);
 
+    // Every reload of the list goes through here: many finished uploads mustn't each start one
+    const shown = useRef(true); // false once this page has gone: nothing more is asked for
+    const [reloadFiles] = useState(() =>
+        latestRunner(async () => {
+            if (!shown.current) return;
+            const response = await getAllFilesAPI();
+            if (shown.current) setFiles(response.data);
+        })
+    );
+
     // Initial load
     useEffect(() => {
-        let cancelled = false;
+        shown.current = true;
 
-        getAllFilesAPI()
-            .then((response) => !cancelled && setFiles(response.data))
-            .catch((err) => !cancelled && setError(getErrorMessage(err, "Could not load files")))
-            .finally(() => !cancelled && setIsLoading(false));
+        reloadFiles()
+            .catch((err) => shown.current && setError(getErrorMessage(err, "Could not load files")))
+            .finally(() => shown.current && setFirstLoad(false));
 
         return () => {
-            cancelled = true;
+            shown.current = false;
         };
-    }, []);
+    }, [reloadFiles]);
 
     // Usage changes whenever the list is reloaded: after uploads, deletes, emptying the recycle bin...
     useEffect(() => {
@@ -63,17 +75,16 @@ function DashboardPage() {
     // Run an API action with the loader shown, then reload the file list.
     // Failures are shown in the error banner instead of leaving the loader stuck.
     const runAction = async (action, errorMessage) => {
-        setIsLoading(true);
+        setActions((count) => count + 1);
         setError(null);
         try {
             await action();
-            const response = await getAllFilesAPI();
-            setFiles(response.data);
+            await reloadFiles();
         } catch (err) {
             console.error(err);
             setError(getErrorMessage(err, errorMessage));
         } finally {
-            setIsLoading(false);
+            setActions((count) => count - 1);
         }
     };
 

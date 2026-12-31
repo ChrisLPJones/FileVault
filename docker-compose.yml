@@ -125,7 +125,7 @@ services:
   # Optional, no account or key: keeps the free DB-IP "IP to City Lite" database (city and region
   # for each login address) up to date. Start it with:  docker compose --profile geoip-dbip up -d
   # It only downloads the monthly file from download.db-ip.com (CC BY 4.0; the admin page shows the
-  # required attribution); no user address ever leaves the server. Checks weekly (6 hours after a failure), writes atomically.
+  # required attribution); no user address ever leaves the server. Checks weekly (every 6 hours until this month's file is in), writes atomically.
   geoipupdate-dbip:
     profiles: ["geoip-dbip"]
     image: alpine/curl:8.14.1@sha256:bd3d6bf85a478818cb858cce42c87fcecbac141249f10814be96309e4abeb807
@@ -142,20 +142,21 @@ services:
           rm -f "$$dir"/.dbip.*
           y=$$(date -u +%Y); m=$$(date -u +%m); m=$${m#0}
           if [ "$$m" -eq 1 ]; then py=$$((y - 1)); pm=12; else py=$$y; pm=$$((m - 1)); fi
-          wait=21600 # nothing downloaded or confirmed: try again in 6 hours
           for ym in $$(printf '%04d-%02d %04d-%02d' "$$y" "$$m" "$$py" "$$pm"); do
             if [ -s "$$target" ] && [ "$$(cat "$$marker" 2>/dev/null)" = "$$ym" ]; then
-              echo "DB-IP $$ym is already installed"; wait=604800; break
+              echo "DB-IP $$ym is already installed"; break
             fi
             tmp=$$(mktemp -p "$$dir" .dbip.XXXXXX)
             if curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 1800 -o "$$tmp.gz" "https://download.db-ip.com/free/dbip-city-lite-$$ym.mmdb.gz" \
                && gzip -t "$$tmp.gz" && gzip -dc "$$tmp.gz" > "$$tmp" && [ -s "$$tmp" ] && tail -c 4096 "$$tmp" | strings | grep -q binary_format_major_version; then
               chmod 644 "$$tmp"; mv -f "$$tmp" "$$target"; echo "$$ym" > "$$marker"
-              echo "Installed DB-IP $$ym"; rm -f "$$tmp.gz"; wait=604800; break
+              echo "Installed DB-IP $$ym"; rm -f "$$tmp.gz"; break
             fi
             echo "DB-IP $$ym not available (yet)"; rm -f "$$tmp" "$$tmp.gz"
           done
-          sleep "$$wait"
+          # A week once this month's file is in; else (not published yet, or the download failed)
+          # look for it again in 6 hours, keeping whatever is installed
+          if [ "$$(cat "$$marker" 2>/dev/null)" = "$$(printf '%04d-%02d' "$$y" "$$m")" ]; then sleep 604800; else sleep 21600; fi
         done
     volumes:
       - geoip_data:/data/geoip

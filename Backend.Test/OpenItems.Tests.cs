@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Http.Json;
 
@@ -307,6 +308,32 @@ namespace Backend.Test
         public void AnOrigin_IsAllowed_WhenListedOrTheRequestsOwn(string? origin, string host, bool allowed) =>
             OwnOriginOnly.IsAllowed(Request(origin, host).Request, ["https://files.example.com/"]).Should().Be(allowed);
 
+        [Theory]
+        [InlineData("https://xn--bcher-kva.example", "api:8080", true)]
+        [InlineData("https://bücher.example", "api:8080", true)]
+        [InlineData("http://xn--mnchen-3ya.example:3000", "xn--mnchen-3ya.example:3000", true)]
+        [InlineData("https://xn--bcher-kva.evil.test", "api:8080", false)]
+        public void ANonAsciiName_MatchesItsPunycodeForm(string origin, string host, bool allowed) =>
+            OwnOriginOnly.IsAllowed(Request(origin, host).Request, ["https://bücher.example"]).Should().Be(allowed);
+
+        [Fact]
+        public async Task ARefusal_IsLogged_SafelyAndNotEveryTime()
+        {
+            var logs = new CapturingLoggerProvider();
+            var app = WithHost(builder => builder.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs)), Factory);
+            var client = Anonymous(app);
+            for (var i = 0; i < 3; i++)
+            {
+                var request = new HttpRequestMessage(HttpMethod.Post, "/user/logout");
+                request.Headers.TryAddWithoutValidation("Origin", $"https://evil.test/ user=admin\t{new string('a', 500)}");
+                (await client.SendAsync(request)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            }
+
+            var line = logs.Messages.Should().ContainSingle(m => m.Message.StartsWith("Refused /user/logout")).Which;
+            line.Message.Should().Contain("https://evil.test/?user?admin?").And.NotContain("user=admin")
+                .And.NotContain(new string('a', 120));
+        }
+
         [Fact]
         public void AProxyOrTheBrowser_CanVouchForTheOrigin_AndNoListRefusesNothing()
         {
@@ -342,6 +369,29 @@ namespace Backend.Test
             refused.StatusCode.Should().Be(HttpStatusCode.Forbidden);
             refused.Headers.Contains("Set-Cookie").Should().BeFalse();
             (await PostAsync("/user/refresh", "http://localhost:5173")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Theory]
+        [InlineData(false, "ask an administrator")]
+        [InlineData(true, "Forgot password")]
+        public async Task UsedUpConfirmations_SayHowToGetBackIn_ByWhatIsSetUp(bool mail, string advice)
+        {
+            var app = WithHost(builder =>
+            {
+                builder.UseSetting("RateLimiting:confirm-failures:PermitLimit", "1");
+                builder.UseSetting("RateLimiting:auth:PermitLimit", "1000");
+                builder.ConfigureTestServices(s => s.AddSingleton<IEmailSender>(sp => mail
+                    ? new CapturingEmailSender()
+                    : new LogEmailSender(sp.GetRequiredService<ILogger<LogEmailSender>>())));
+            }, Factory);
+            var client = await NewUserAsync(app);
+            var body = new { currentPassword = "Wr0ngPassword", newPassword = "Another1Pass" };
+
+            await client.PostAsJsonAsync("/user/password", body);
+            var refused = await client.PostAsJsonAsync("/user/password", body);
+
+            refused.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should().Contain(advice);
         }
 
         [Theory]
