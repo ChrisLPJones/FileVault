@@ -79,16 +79,20 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
     // everything else is the same, so the requester can't tell. The email goes to an address the
     // requester typed, so it carries no user-controlled text (not even their name). The send limits
     // are checked and the link stored in one step (see TryStoreEmailChangeTokenAsync); mayEmail is
-    // asked only then, and can hold the email back (too many to that address). Returns the outcome
-    // and, when stored, when the link expires.
+    // asked only when they pass, and can hold the email back (too many to that address). A link
+    // already waiting for the same address is then left working. Returns the outcome and, unless
+    // refused, when the pending link expires.
     public async Task<(DatabaseServices.EmailChangeStoreOutcome Outcome, DateTime Expires)> TrySendEmailChangeConfirmationAsync(
         UserModel user, string newEmail, DatabaseServices db, int maxPerDay, TimeSpan cooldown, bool addressInUse, Func<bool> mayEmail)
     {
         var token = NewToken();
         var expires = DateTime.UtcNow + ChangeLifetime;
-        var outcome = await db.TryStoreEmailChangeTokenAsync(user.Id.ToString(), HashToken(token), newEmail, expires,
-            DateTime.UtcNow - TimeSpan.FromHours(24), maxPerDay, cooldown);
-        if (outcome != DatabaseServices.EmailChangeStoreOutcome.Stored || !mayEmail())
+        bool? allowed = null; // asked once, however often the store is retried
+        var (outcome, keptUntil) = await db.TryStoreEmailChangeTokenAsync(user.Id.ToString(), HashToken(token), newEmail, expires,
+            DateTime.UtcNow - TimeSpan.FromHours(24), maxPerDay, cooldown, () => allowed ??= mayEmail());
+        if (keptUntil is { } kept)
+            return (outcome, kept);
+        if (outcome != DatabaseServices.EmailChangeStoreOutcome.Stored || allowed != true)
             return (outcome, expires);
 
         queue.Enqueue(addressInUse

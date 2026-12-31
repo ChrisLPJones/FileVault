@@ -50,7 +50,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             var existing = await db.GetNamesInFolderAsync(null, userId);
             foreach (var name in names.Where(n => !existing.Contains(n)))
             {
-                var result = await CreateFolder(new FolderModel { Name = name }, db, userId);
+                var result = await CreateFolder(new FolderModel { Name = name }, db, userId, checkItemLimit: false);
                 if (!result.Success)
                     logger.LogWarning("Could not create default folder {Folder} for user {UserId}: {Error}", name, userId, result.Message);
             }
@@ -71,6 +71,15 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         return new HttpReturnResult(false,
             $"Not enough storage space: {FormatBytes(usage.Quota - usage.Used)} free of {FormatBytes(usage.Quota)}")
         { StatusCode = 413 };
+    }
+
+    // Returns an error if `adding` more files and folders would take the account past its item limit
+    public async Task<HttpReturnResult?> CheckItemLimitAsync(DatabaseServices db, string userId, int adding)
+    {
+        var max = RequestLimits.MaxAccountItems(config);
+        return (long)await db.CountItemsAsync(userId) + adding <= max
+            ? null
+            : new HttpReturnResult(false, RequestLimits.AccountFull(max)) { StatusCode = 413 };
     }
 
     public static string FormatBytes(long bytes)
@@ -134,6 +143,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         if (!TryValidateName(uploadName, out var nameError))
             return new HttpReturnResult(false, nameError);
 
+        if (await CheckItemLimitAsync(db, userId, 1) is { } full)
+            return full;
+
         var quotaError = await CheckQuotaAsync(db, userId, file.Length);
         if (quotaError != null)
             return quotaError;
@@ -194,7 +206,8 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     }
 
 
-    public async Task<HttpReturnResult> CreateFolder(FolderModel request, DatabaseServices db, string userId)
+    // checkItemLimit is off only for a new account's starter folders
+    public async Task<HttpReturnResult> CreateFolder(FolderModel request, DatabaseServices db, string userId, bool checkItemLimit = true)
     {
         var name = request.Name?.Trim();
         if (!TryValidateName(name, out var nameError))
@@ -220,6 +233,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
 
         if (DepthError(parentPath, 1) is { } depthError)
             return depthError;
+
+        if (checkItemLimit && await CheckItemLimitAsync(db, userId, 1) is { } full)
+            return full;
 
         if ((await db.GetNamesInFolderAsync(request.ParentId, userId)).Contains(name))
             return HttpReturnResult.Conflict($"An item named \"{name}\" already exists here");
@@ -505,6 +521,8 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         // Validate everything before changing anything
         var takenNames = await db.GetNamesInFolderAsync(destId, userId);
         var toMove = new List<FileRecord>();
+        // A folder can't go into itself or below itself: that is, not if it is the destination or above it
+        var destinationChain = destId == null ? [] : await db.GetSelfAndAncestorsAsync(destId, userId, MaxDepth);
 
         foreach (var id in RequestLimits.DistinctIds(request.SourceIds))
         {
@@ -515,8 +533,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
             if (item.ParentId == destId)
                 continue; // already there
 
-            if (item.IsDirectory && destId != null &&
-                (await db.GetTreeAsync(item.Guid, userId)).Any(t => t.Guid == destId))
+            if (item.IsDirectory && destinationChain.Contains(item.Guid))
                 return new HttpReturnResult(false, $"Can't move \"{item.Name}\" into itself");
 
             if (DepthError(destPath, item.IsDirectory ? await db.GetTreeHeightAsync(item.Guid, userId) : 1) is { } depthError)
@@ -582,6 +599,9 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
 
             trees.Add(tree);
         }
+
+        if (await CheckItemLimitAsync(db, userId, items) is { } full)
+            return full;
 
         var bytes = trees.SelectMany(t => t).Where(t => !t.IsDirectory).Sum(t => t.Size);
         var quotaError = await CheckQuotaAsync(db, userId, bytes);

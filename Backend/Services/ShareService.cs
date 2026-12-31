@@ -144,20 +144,10 @@ public partial class ShareService(FileServices fs, SecretProtector secrets)
         if (!item.IsDirectory)
             return new PublicShareInfo(share.PasswordHash != null, item.Name, item.Size, false, share.ExpiresAt);
 
-        var tree = await db.GetTreeAsync(item.Guid, share.UserId);
-        var entries = tree
-            .Skip(1) // the shared folder itself
-            .Select(t => new SharedEntry(t.Path[(item.Path.Length + 1)..], t.IsDirectory ? 0 : t.Size, t.IsDirectory))
-            .OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        // The database adds up the sizes and picks the entries, so a huge folder isn't loaded here
+        var (size, entries) = await db.GetFolderListingAsync(item.Guid, share.UserId, item.Path, MaxListedEntries);
 
-        return new PublicShareInfo(
-            share.PasswordHash != null,
-            item.Name,
-            entries.Where(e => !e.IsDirectory).Sum(e => e.Size),
-            true,
-            share.ExpiresAt,
-            entries.Take(MaxListedEntries).ToList());
+        return new PublicShareInfo(share.PasswordHash != null, item.Name, size, true, share.ExpiresAt, entries);
     }
 
 

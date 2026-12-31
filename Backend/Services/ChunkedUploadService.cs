@@ -78,6 +78,10 @@ public class ChunkedUploadService(
         if (pendingCount >= MaxPendingUploads)
             return new HttpReturnResult(false, "Too many uploads in progress. Finish or cancel some first.") { StatusCode = 429 };
 
+        // Uploads in progress will each add a file
+        if (await fs.CheckItemLimitAsync(db, userId, pendingCount + 1) is { } full)
+            return full;
+
         var usage = await fs.GetUsageAsync(db, userId);
         if (usage.Used + pendingBytes + request.Size > usage.Quota)
             return new HttpReturnResult(false,
@@ -209,7 +213,13 @@ public class ChunkedUploadService(
         string name;
         try
         {
-            // The quota and the folder may have changed since the upload started
+            // The item count, the quota and the folder may have changed since the upload started
+            if (await fs.CheckItemLimitAsync(db, userId, 1) is { } full)
+            {
+                await db.ReleaseUploadAsync(upload.Id);
+                return full;
+            }
+
             var usage = await fs.GetUsageAsync(db, userId);
             if (usage.Used + upload.Size > usage.Quota)
             {

@@ -78,7 +78,8 @@ namespace Backend.Routes
                 .WithSummary("Create a folder")
                 .Produces<FolderModel>()
                 .Produces<ErrorResponse>(400)
-                .Produces<ErrorResponse>(409).RequireAuthorization();
+                .Produces<ErrorResponse>(409)
+                .Produces<ErrorResponse>(413).RequireAuthorization();
 
             // Returns a list of all files stored for the authenticated user
             app.MapGet("/files", async (
@@ -139,13 +140,17 @@ namespace Backend.Routes
                 FileServices fs,
                 ILoggerFactory loggers,
                 UserZipLimiter zipLimiter,
+                SecurityEventLog securityLog,
                 DatabaseServices db) =>
             {
                 http.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 var slot = zipLimiter.TryEnter(user.GetUserId());
                 if (slot == null)
+                {
+                    securityLog.Log(SecurityEvent.RateLimited, http, SecurityEventLog.EmailClaim(user));
                     return Results.Json(new { error = "You already have zip downloads running. Please wait for one to finish." },
                         statusCode: 429);
+                }
                 http.Response.RegisterForDispose(slot); // given back when the request ends, however it ends
 
                 var zip = await fs.PrepareZipAsync(request?.Ids, db, user.GetUserId());

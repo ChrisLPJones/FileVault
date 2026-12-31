@@ -611,6 +611,92 @@ public partial class DatabaseServices
 
 
 
+    // How many files and folders the user has, the recycle bin included (counted from the UserId index)
+    public async Task<int> CountItemsAsync(string userId)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var command = new SqlCommand("SELECT COUNT(*) FROM Files WHERE UserId = @UserId", connection);
+        command.Parameters.AddWithValue("@UserId", userId);
+        return (int)(await command.ExecuteScalarAsync() ?? 0);
+    }
+
+    // The folder and every folder above it (at most `maxLevels` of them)
+    public Task<HashSet<string>> GetSelfAndAncestorsAsync(string guid, string userId, int maxLevels) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            const string query = @"
+                WITH Up AS (
+                    SELECT GUID, ParentId, 1 AS Level FROM Files WHERE GUID = @GUID AND UserId = @UserId
+                    UNION ALL
+                    SELECT f.GUID, f.ParentId, u.Level + 1 FROM Files f
+                    INNER JOIN Up u ON f.GUID = u.ParentId
+                    WHERE f.UserId = @UserId AND u.Level < @MaxLevels
+                )
+                SELECT GUID FROM Up OPTION (MAXRECURSION 200);";
+
+            await using var command = new SqlCommand(query, connection);
+            command.Parameters.AddWithValue("@GUID", guid);
+            command.Parameters.AddWithValue("@UserId", userId);
+            command.Parameters.AddWithValue("@MaxLevels", maxLevels);
+
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                ids.Add(reader.GetString(0));
+            return ids;
+        });
+
+    // What a shared folder's page shows: the bytes of every file below it, and the first `maxEntries`
+    // items below it by relative path, ordered like StringComparer.OrdinalIgnoreCase (upper-cased,
+    // then by code unit). `folderPath` is the folder's own path.
+    public Task<(long size, List<SharedEntry> entries)> GetFolderListingAsync(
+        string guid, string userId, string folderPath, int maxEntries) =>
+        RetryOnDeadlockAsync(async () =>
+        {
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            const string query = @"
+                WITH Tree AS (
+                    SELECT GUID, 0 AS Depth FROM Files WHERE GUID = @GUID AND UserId = @UserId AND DeletedAt IS NULL
+                    UNION ALL
+                    SELECT f.GUID, t.Depth + 1 FROM Files f
+                    INNER JOIN Tree t ON f.ParentId = t.GUID
+                    WHERE f.UserId = @UserId AND f.DeletedAt IS NULL
+                ),
+                Items AS (
+                    SELECT SUBSTRING(f.FilePath COLLATE Latin1_General_100_BIN2, @Start, 2147483647) AS RelativePath,
+                           f.isDirectory, CASE WHEN f.isDirectory = 1 THEN CAST(0 AS BIGINT) ELSE f.Size END AS Size, t.Depth
+                    FROM Files f INNER JOIN Tree t ON f.GUID = t.GUID
+                    WHERE t.Depth > 0
+                )
+                SELECT TOP (@Max) RelativePath, isDirectory, Size, SUM(Size) OVER () AS Total FROM Items
+                ORDER BY UPPER(RelativePath COLLATE Latin1_General_100_CI_AS) COLLATE Latin1_General_100_BIN2, Depth;";
+
+            await using var command = new SqlCommand(query, connection);
+            command.Parameters.AddWithValue("@GUID", guid);
+            command.Parameters.AddWithValue("@UserId", userId);
+            command.Parameters.AddWithValue("@Start", folderPath.Length + 2); // past the "/"
+            command.Parameters.AddWithValue("@Max", maxEntries);
+
+            long size = 0;
+            var entries = new List<SharedEntry>();
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                entries.Add(new SharedEntry(reader.GetString(0), reader.GetInt64(2), reader.GetBoolean(1)));
+                size = reader.GetInt64(3);
+            }
+            return (size, entries);
+        });
+
+
+
     // Bytes stored by the user, their quota override (null = use the default), and whether they are
     // permanent or an administrator (which picks the default quota tier in hosted mode)
     public Task<(long used, long? quota, bool permanentOrAdmin)> GetStorageUsageAsync(string userId) =>

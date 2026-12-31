@@ -1,19 +1,25 @@
 namespace Backend.Services;
 
-// Limits on what one bulk request (zip, copy, move, delete, restore) may name and touch
+// Limits on what one bulk request (zip, copy, move, delete, restore) may name and touch, and on how
+// many items an account may hold
 public static class RequestLimits
 {
     private const string IdsKey = "Limits:MaxIdsPerRequest";
     private const string ItemsKey = "Limits:MaxItemsPerRequest";
+    private const string AccountKey = "Limits:MaxItemsPerAccount";
 
     public static int MaxIds(IConfiguration config) => config.GetValue(IdsKey, 10_000);
 
     // Files and folders in one zip or copy, counting everything inside the selected folders
-    public static int MaxItems(IConfiguration config) => config.GetValue(ItemsKey, 100_000);
+    // (Kept below int.MaxValue: one more than this is asked of the database)
+    public static int MaxItems(IConfiguration config) => Math.Min(config.GetValue(ItemsKey, 100_000), int.MaxValue - 1);
+
+    // Files and folders one account may hold, the recycle bin included
+    public static int MaxAccountItems(IConfiguration config) => config.GetValue(AccountKey, 200_000);
 
     public static void Validate(IConfiguration config)
     {
-        foreach (var (key, value) in new[] { (IdsKey, MaxIds(config)), (ItemsKey, MaxItems(config)) })
+        foreach (var (key, value) in new[] { (IdsKey, MaxIds(config)), (ItemsKey, MaxItems(config)), (AccountKey, MaxAccountItems(config)) })
             if (value <= 0)
                 throw new InvalidOperationException($"{key} must be a whole number greater than 0, but it is {value}.");
     }
@@ -26,4 +32,7 @@ public static class RequestLimits
     public static string TooManyIds(int max) => $"Too many items selected (the most is {max:N0} at once)";
 
     public static string TooManyItems(int max) => $"Too much selected (the most is {max:N0} files and folders at once)";
+
+    public static string AccountFull(int max) =>
+        $"Item limit reached: you can keep at most {max:N0} files and folders, the recycle bin included";
 }

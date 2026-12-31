@@ -38,12 +38,14 @@ public partial class DatabaseServices
     // ago; rows are kept until they expire, which is longer than that), and one per cooldown. The user's row is locked for the transaction (the same Users-then-AccountTokens
     // order as ConfirmEmailChangeAsync), which serialises requests for one account only.
     // Storing works like StoreAccountTokenAsync: earlier unused links stop working.
-    public Task<EmailChangeStoreOutcome> TryStoreEmailChangeTokenAsync(string userId, string tokenHash, string email,
-        DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown) =>
-        RetryOnDeadlockAsync(() => TryStoreEmailChangeTokenOnceAsync(userId, tokenHash, email, expiresAtUtc, sinceUtc, maxPerDay, cooldown));
+    // mayEmail says whether the new link can be sent. When it can't and a link for this address is
+    // already waiting, nothing is stored (that link keeps working) and KeptUntil is its expiry.
+    public Task<(EmailChangeStoreOutcome Outcome, DateTime? KeptUntil)> TryStoreEmailChangeTokenAsync(string userId, string tokenHash,
+        string email, DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown, Func<bool> mayEmail) =>
+        RetryOnDeadlockAsync(() => TryStoreEmailChangeTokenOnceAsync(userId, tokenHash, email, expiresAtUtc, sinceUtc, maxPerDay, cooldown, mayEmail));
 
-    private async Task<EmailChangeStoreOutcome> TryStoreEmailChangeTokenOnceAsync(string userId, string tokenHash, string email,
-        DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown)
+    private async Task<(EmailChangeStoreOutcome, DateTime?)> TryStoreEmailChangeTokenOnceAsync(string userId, string tokenHash, string email,
+        DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown, Func<bool> mayEmail)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -56,7 +58,7 @@ public partial class DatabaseServices
             if (await lockUser.ExecuteScalarAsync() == null)
             {
                 await transaction.RollbackAsync();
-                return EmailChangeStoreOutcome.NotFound;
+                return (EmailChangeStoreOutcome.NotFound, null);
             }
         }
 
@@ -78,12 +80,32 @@ public partial class DatabaseServices
         if (count >= maxPerDay)
         {
             await transaction.RollbackAsync();
-            return EmailChangeStoreOutcome.DailyLimit;
+            return (EmailChangeStoreOutcome.DailyLimit, null);
         }
         if (cooldown > TimeSpan.Zero && last is { } sent && DateTime.UtcNow - sent < cooldown)
         {
             await transaction.RollbackAsync();
-            return EmailChangeStoreOutcome.Cooldown;
+            return (EmailChangeStoreOutcome.Cooldown, null);
+        }
+
+        if (!mayEmail())
+        {
+            await using var waiting = new SqlCommand(@"
+                SELECT TOP 1 Email, ExpiresAt FROM AccountTokens
+                WHERE UserId = @UserId AND Purpose = @Purpose AND UsedAt IS NULL AND ExpiresAt > SYSUTCDATETIME()
+                ORDER BY CreatedAt DESC, Id DESC", connection, transaction);
+            waiting.Parameters.AddWithValue("@UserId", userId);
+            waiting.Parameters.AddWithValue("@Purpose", AccountEmailService.ChangePurpose);
+            DateTime? keptUntil = null;
+            await using (var reader = await waiting.ExecuteReaderAsync())
+                if (await reader.ReadAsync() && !reader.IsDBNull(0) &&
+                    string.Equals(reader.GetString(0), email, StringComparison.OrdinalIgnoreCase))
+                    keptUntil = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            if (keptUntil != null)
+            {
+                await transaction.RollbackAsync();
+                return (EmailChangeStoreOutcome.Stored, keptUntil);
+            }
         }
 
         await using (var store = new SqlCommand(@"
@@ -103,7 +125,7 @@ public partial class DatabaseServices
         }
 
         await transaction.CommitAsync();
-        return EmailChangeStoreOutcome.Stored;
+        return (EmailChangeStoreOutcome.Stored, null);
     }
 
     // Drop the pending change: both of its links stop working
