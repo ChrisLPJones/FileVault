@@ -236,6 +236,108 @@ namespace Backend.Test
             zip.Entries.Select(e => e.FullName).Should().BeEquivalentTo(["outer/", "outer/inner/", "outer/inner/a.txt"]);
         }
 
+        // The same id written differently
+        private static string[] Spellings(string id) =>
+            [id, id.ToUpperInvariant(), $"{{{id}}}", $" {id} ", Guid.Parse(id).ToString("N"), $"({id.ToUpperInvariant()})"];
+
+        [Fact]
+        public async Task ManySpellingsOfOneId_AreOneItem_InZipAndCopy()
+        {
+            var client = await NewUserAsync();
+            var folder = await CreateFolderAsync(client, "once");
+            await UploadFileAsync(client, "a.txt", "hello", folder);
+            var target = await CreateFolderAsync(client, "target");
+
+            using var zip = await OpenZipAsync(await ZipAsync(client, Spellings(folder)));
+            zip.Entries.Select(e => e.FullName).Should().BeEquivalentTo(["once/", "once/a.txt"]);
+
+            var copy = await client.PostAsJsonAsync("/copy", new { sourceIds = Spellings(folder), destinationId = target });
+
+            copy.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await copy.Content.ReadAsStringAsync()).Should().Contain("Copied 1 item(s)");
+            (await ListFilesAsync(client)).Select(f => f.GetProperty("path").GetString()!).Where(p => p.StartsWith("/target/"))
+                .Should().BeEquivalentTo(["/target/once", "/target/once/a.txt"]);
+        }
+
+        [Fact]
+        public async Task Copy_OfAFolderAndSomethingInsideIt_CopiesBoth()
+        {
+            var client = await NewUserAsync();
+            var folder = await CreateFolderAsync(client, "outer");
+            var file = await UploadFileAsync(client, "a.txt", "hello", folder);
+            var target = await CreateFolderAsync(client, "target");
+
+            var copy = await client.PostAsJsonAsync("/copy", new { sourceIds = new[] { folder, file }, destinationId = target });
+
+            copy.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await ListFilesAsync(client)).Select(f => f.GetProperty("path").GetString()).Should()
+                .Contain(["/target/outer/a.txt", "/target/a.txt"]);
+        }
+
+        [Fact]
+        public async Task BulkRequests_NamingTooManyItems_AreRefused()
+        {
+            var app = WithSettings(("Limits:MaxIdsPerRequest", "2"));
+            var client = await NewUserAsync(app);
+            var id = await UploadFileAsync(client, "a.txt", "hello");
+            var ids = new[] { id, id, id };
+
+            var responses = new[]
+            {
+                await ZipAsync(client, ids),
+                await client.PostAsJsonAsync("/copy", new { sourceIds = ids }),
+                await client.PutAsJsonAsync("/move", new { sourceIds = ids }),
+                await client.SendAsync(new HttpRequestMessage(HttpMethod.Delete, "/delete") { Content = JsonContent.Create(new { ids }) }),
+                await client.PostAsJsonAsync("/trash/restore", new { ids }),
+            };
+
+            foreach (var response in responses)
+            {
+                response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+                (await response.Content.ReadAsStringAsync()).Should().Contain("Too many items selected (the most is 2 at once)");
+            }
+            (await ZipAsync(client, id, id)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task ZipAndCopy_OfTooManyFilesAndFolders_AreRefused()
+        {
+            var app = WithSettings(("Limits:MaxItemsPerRequest", "3"));
+            var client = await NewUserAsync(app);
+            var folder = await CreateFolderAsync(client, "outer"); // 4 items
+            var inner = await CreateFolderAsync(client, "inner", folder); // 3 items
+            var file = await UploadFileAsync(client, "a.txt", "hello", inner);
+            await UploadFileAsync(client, "b.txt", "bee", inner);
+            var loose = await UploadFileAsync(client, "c.txt", "sea");
+            var target = await CreateFolderAsync(client, "target");
+            Task<HttpResponseMessage> CopyAsync(params string[] ids) =>
+                client.PostAsJsonAsync("/copy", new { sourceIds = ids, destinationId = target });
+
+            foreach (var response in new[] { await ZipAsync(client, folder), await ZipAsync(client, inner, loose),
+                         await CopyAsync(folder), await CopyAsync(inner, file) })
+            {
+                response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+                (await response.Content.ReadAsStringAsync()).Should().Contain("the most is 3 files and folders");
+            }
+            // At the limit; a nested selection counts once in a zip, whichever is named first
+            (await ZipAsync(client, inner)).StatusCode.Should().Be(HttpStatusCode.OK);
+            using (var zip = await OpenZipAsync(await ZipAsync(client, file, inner)))
+                zip.Entries.Select(e => e.FullName).Should().BeEquivalentTo(["inner/", "inner/a.txt", "inner/b.txt"]);
+            (await CopyAsync(inner)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Theory]
+        [InlineData("Limits:MaxIdsPerRequest")]
+        [InlineData("Limits:MaxItemsPerRequest")]
+        public void ARequestLimitOfZero_StopsTheApiStarting(string key)
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [key] = "0" }).Build();
+
+            var check = () => RequestLimits.Validate(config);
+
+            check.Should().Throw<InvalidOperationException>().WithMessage($"*{key}*");
+        }
+
         [Fact]
         public async Task SharedFolderZip_IsLimitedPerAddress_AndSlotsAreGivenBack()
         {

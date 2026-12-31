@@ -203,10 +203,11 @@ public partial class DatabaseServices
 
 
     // Get an item and everything below it, parents before children (skipping anything in the recycle bin)
-    public Task<List<FileRecord>> GetTreeAsync(string guid, string userId) =>
-        RetryOnDeadlockAsync(() => GetTreeOnceAsync(guid, userId));
+    // With maxItems, at most that many are read (the caller asks for one more than it allows)
+    public Task<List<FileRecord>> GetTreeAsync(string guid, string userId, int maxItems = int.MaxValue) =>
+        RetryOnDeadlockAsync(() => GetTreeOnceAsync(guid, userId, maxItems));
 
-    private async Task<List<FileRecord>> GetTreeOnceAsync(string guid, string userId)
+    private async Task<List<FileRecord>> GetTreeOnceAsync(string guid, string userId, int maxItems)
     {
         var items = new List<FileRecord>();
 
@@ -221,13 +222,14 @@ public partial class DatabaseServices
                 INNER JOIN Tree t ON f.ParentId = t.GUID
                 WHERE f.UserId = @UserId AND f.DeletedAt IS NULL
             )
-            SELECT f.GUID, f.FileName, f.isDirectory, f.FilePath, f.ParentId, f.Size, f.MimeType, f.WrappedKey
+            SELECT TOP (@MaxItems) f.GUID, f.FileName, f.isDirectory, f.FilePath, f.ParentId, f.Size, f.MimeType, f.WrappedKey
             FROM Files f INNER JOIN Tree t ON f.GUID = t.GUID
             ORDER BY t.Depth;";
 
         await using var command = new SqlCommand(query, connection);
         command.Parameters.AddWithValue("@GUID", guid);
         command.Parameters.AddWithValue("@UserId", userId);
+        command.Parameters.AddWithValue("@MaxItems", maxItems);
 
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())

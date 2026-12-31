@@ -229,6 +229,7 @@ namespace Backend
             var hostedOptions = app.Services.GetRequiredService<HostedOptions>();
             app.Logger.LogInformation("FileVault mode: {Mode}", hostedOptions.ModeName);
             SignupRateLimit.Validate(app.Configuration, hostedOptions.IsHosted);
+            RequestLimits.Validate(app.Configuration);
             var diskSpace = app.Services.GetRequiredService<DiskSpace>();
             if (diskSpace.MaxPercent > 0)
             {

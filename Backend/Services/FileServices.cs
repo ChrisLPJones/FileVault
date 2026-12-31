@@ -338,19 +338,37 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     {
         if (ids == null || ids.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (ids.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
+        // A selected item inside another selected folder is in the zip with that folder, so no item
+        // is held twice: covered ids are not loaded, and a folder replaces trees loaded from inside it
+        var maxItems = RequestLimits.MaxItems(config);
         var trees = new List<List<FileRecord>>();
-        foreach (var id in ids.Distinct())
+        var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var items = 0;
+        foreach (var id in RequestLimits.DistinctIds(ids))
         {
-            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId) : [];
+            if (covered.Contains(id))
+                continue;
+
+            // One more than allowed is enough to know it is too much
+            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId, maxItems + 1) : [];
             if (tree.Count == 0)
                 return HttpReturnResult.NotFound("File not found.");
-            trees.Add(tree);
-        }
+            if (tree.Count > maxItems)
+                return new HttpReturnResult(false, RequestLimits.TooManyItems(maxItems));
 
-        // A selected item that is inside another selected folder is already in the zip with that folder
-        var inside = trees.SelectMany(t => t.Skip(1)).Select(t => t.Guid).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        trees.RemoveAll(t => inside.Contains(t[0].Guid));
+            var inTree = tree.Select(t => t.Guid).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            items -= trees.Where(t => inTree.Contains(t[0].Guid)).Sum(t => t.Count);
+            trees.RemoveAll(t => inTree.Contains(t[0].Guid));
+            trees.Add(tree);
+            covered.UnionWith(inTree);
+
+            items += tree.Count;
+            if (items > maxItems)
+                return new HttpReturnResult(false, RequestLimits.TooManyItems(maxItems));
+        }
 
         foreach (var item in trees.SelectMany(t => t).Where(t => !t.IsDirectory))
         {
@@ -476,6 +494,8 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     {
         if (request?.SourceIds == null || request.SourceIds.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (request.SourceIds.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         var destination = await ResolveDestinationAsync(request.DestinationId, db, userId);
         if (!destination.Ok)
@@ -486,7 +506,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         var takenNames = await db.GetNamesInFolderAsync(destId, userId);
         var toMove = new List<FileRecord>();
 
-        foreach (var id in request.SourceIds.Distinct())
+        foreach (var id in RequestLimits.DistinctIds(request.SourceIds))
         {
             var item = Guid.TryParse(id, out _) ? await db.GetItemAsync(id, userId) : null;
             if (item == null)
@@ -529,19 +549,28 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     {
         if (request?.SourceIds == null || request.SourceIds.Count == 0)
             return new HttpReturnResult(false, "No items selected");
+        if (request.SourceIds.Count > RequestLimits.MaxIds(config))
+            return new HttpReturnResult(false, RequestLimits.TooManyIds(RequestLimits.MaxIds(config)));
 
         var destination = await ResolveDestinationAsync(request.DestinationId, db, userId);
         if (!destination.Ok)
             return destination.Error;
         var (destId, destPath) = destination.Value;
 
-        // Validate everything before copying anything
+        // Validate everything before copying anything. Each selected item is copied, also one inside
+        // another selected folder, so the limit is on all the copies together.
+        var maxItems = RequestLimits.MaxItems(config);
         var trees = new List<List<FileRecord>>();
-        foreach (var id in request.SourceIds.Distinct())
+        var items = 0;
+        foreach (var id in RequestLimits.DistinctIds(request.SourceIds))
         {
-            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId) : [];
+            // One more than there is room for is enough to know it is too much
+            var tree = Guid.TryParse(id, out _) ? await db.GetTreeAsync(id, userId, maxItems - items + 1) : [];
             if (tree.Count == 0)
                 return HttpReturnResult.NotFound("File not found.");
+            items += tree.Count;
+            if (items > maxItems)
+                return new HttpReturnResult(false, RequestLimits.TooManyItems(maxItems));
 
             if (destId != null && tree.Any(t => t.Guid == destId))
                 return new HttpReturnResult(false, $"Can't copy \"{tree[0].Name}\" into itself");

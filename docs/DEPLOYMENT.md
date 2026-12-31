@@ -214,6 +214,8 @@ memory, so a restart clears them.
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
 | Zip downloads running at once per signed-in account | 2 | `user-zip` (`PermitLimit` only) |
 | Folder nesting | 90 levels | not configurable |
+| Items named in one zip, copy, move, delete or restore request | 10,000 | `Limits:MaxIdsPerRequest` (not under `RateLimiting`) |
+| Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 
 "The address the account last signed in from" is matched like the other per-address limits (an IPv6
 address on its /64), so someone guessing from elsewhere can't lock the owner out. It relies on the

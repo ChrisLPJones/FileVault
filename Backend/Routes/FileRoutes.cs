@@ -229,6 +229,7 @@ namespace Backend.Routes
                 ClaimsPrincipal user,
                 [FromBody] DeleteRequest request,
                 TrashService trash,
+                IConfiguration config,
                 DatabaseServices db) =>
             {
                 var userId = user.GetUserId();
@@ -254,8 +255,11 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = "Invalid ids format" });
                 }
 
+                if (ids.Count > RequestLimits.MaxIds(config))
+                    return Results.BadRequest(new { error = RequestLimits.TooManyIds(RequestLimits.MaxIds(config)) });
+
                 var failed = new List<string>();
-                foreach (var fileId in ids.Distinct())
+                foreach (var fileId in RequestLimits.DistinctIds(ids))
                 {
                     // Skip items already gone or in the bin, e.g. a child of a folder deleted earlier in this request
                     if (await db.GetItemAsync(fileId, userId) == null)
