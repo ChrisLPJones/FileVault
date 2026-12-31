@@ -76,7 +76,8 @@ namespace Backend.Routes
                 .Produces<CreatedShare>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(403)
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, c => [c.Body<CreateShareRequest>()?.ItemId]);
 
             // Lists the user's links (not revoked; expired ones included), with each link's token
             app.MapGet("/shares", async (
@@ -110,7 +111,8 @@ namespace Backend.Routes
                 .WithTags("Shares")
                 .WithSummary("Show the password of one of your share links")
                 .Produces<SharePassword>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Share, DeniedAccess.RouteId("id"));
 
             // Revokes one of the user's links
             app.MapDelete("/shares/{id}", async (
@@ -126,7 +128,8 @@ namespace Backend.Routes
                 .WithTags("Shares")
                 .WithSummary("Revoke a share link")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Share, DeniedAccess.RouteId("id"));
 
             // What a link points to. A password-protected link only says that it needs a password.
             app.MapGet("/s/{token}", async (

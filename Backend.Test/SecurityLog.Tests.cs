@@ -195,8 +195,10 @@ namespace Backend.Test
                 };
         }
 
+        // Without account_created, which every test account here would add (see DeniedAccessTests)
         private static string[] SecurityLines(CapturingLoggerProvider logs) =>
-            logs.Messages.Where(m => m.Message.StartsWith("FV_SECURITY")).Select(m => m.Message).ToArray();
+            logs.Messages.Select(m => m.Message)
+                .Where(m => m.StartsWith("FV_SECURITY") && !m.StartsWith("FV_SECURITY event=account_created ")).ToArray();
 
         private string[] Lines => SecurityLines(_logs);
 
@@ -478,6 +480,39 @@ namespace Backend.Test
             (await client.GetAsync("/admin/users")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
             Lines.Skip(1).Should().Equal($"FV_SECURITY event=access_denied user={email} ip=-");
+        }
+
+        // Log collector rules match these lines byte for byte
+        [Fact]
+        public async Task ConsoleLines_ForAccessDeniedAndAccountCreated_AreExactlyThis()
+        {
+            var app = NewApp(new CapturingLoggerProvider());
+            var original = Console.Out;
+            var console = new StringWriter();
+            Console.SetOut(console);
+            try { _ = app.Services; }
+            finally { Console.SetOut(original); }
+            var email = NewEmail();
+            var owner = await NewUserAsync(app);
+            var fileId = await UploadFileAsync(owner, "a.txt", "a");
+
+            var client = await NewUserAsync(app, email);
+            client.DefaultRequestHeaders.Add("CF-Connecting-IP", "203.0.113.7");
+            (await client.GetAsync($"/download/{fileId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+            // The registration had no header and the test server no address: ip=-
+            string[] expected =
+            [
+                $"warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=account_created user={email} ip=-",
+                $"warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=access_denied user={email} ip=203.0.113.7",
+            ];
+            string[] lines = [];
+            for (var i = 0; i < 100 && !expected.All(lines.Contains); i++)
+            {
+                await Task.Delay(50);
+                lines = console.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+            }
+            lines.Should().Contain(expected);
         }
 
         [Fact]

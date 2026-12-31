@@ -35,7 +35,8 @@ namespace Backend.Routes
                 FileServices fs,
                 AccountEmailService emails,
                 FailureThrottle throttle,
-                HostedOptions hosted) =>
+                HostedOptions hosted,
+                SecurityEventLog securityLog) =>
             {
                 var user = await ReadJsonAsync<UserModel>(request);
 
@@ -57,6 +58,10 @@ namespace Backend.Routes
                     request.HttpContext.Response.Headers.RetryAfter = "3600";
                     return Results.Json(new { error = "New sign-ups are paused for a while. Please try again later." }, statusCode: 429);
                 }
+
+                // Here, so that a later step failing can't lose the event
+                if (outcome == RegisterResult.Created)
+                    securityLog.Log(SecurityEvent.AccountCreated, request.HttpContext, user.Email.Trim().ToLowerInvariant());
 
                 // A taken address gets the same answer as a new one, so sign-up can't be used to find
                 // accounts; its owner is told by email instead

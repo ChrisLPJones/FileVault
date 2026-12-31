@@ -29,7 +29,8 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(413)
                 .Produces<ErrorResponse>(429)
-                .Produces<ErrorResponse>(507).RequireAuthorization();
+                .Produces<ErrorResponse>(507).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Item, c => [c.Body<StartUploadRequest>()?.ParentId]);
 
             // Receives one chunk (raw bytes, exactly the chunk's length)
             app.MapPut("/uploads/{id}/chunks/{index}", async (
@@ -62,7 +63,8 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(413)
                 .WithMetadata(new RequestSizeLimitAttribute(ChunkedUploadService.ChunkSize + 1024 * 1024))
-                .RequireAuthorization();
+                .RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Upload, DeniedAccess.RouteId("id"));
 
             // Which chunks have arrived, so an interrupted upload can send only the rest
             app.MapGet("/uploads/{id}", async (
@@ -80,7 +82,8 @@ namespace Backend.Routes
                 .WithTags("Uploads")
                 .WithSummary("Get an upload's progress: the chunks received so far")
                 .Produces<UploadStatus>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Upload, DeniedAccess.RouteId("id"));
 
             // Assembles the chunks into the stored, encrypted file
             app.MapPost("/uploads/{id}/complete", async (
@@ -102,7 +105,8 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(404)
                 .Produces<ErrorResponse>(409)
                 .Produces<ErrorResponse>(413)
-                .Produces<ErrorResponse>(507).RequireAuthorization();
+                .Produces<ErrorResponse>(507).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Upload, DeniedAccess.RouteId("id"));
 
             // Cancels an upload and deletes its chunks
             app.MapDelete("/uploads/{id}", async (
@@ -120,7 +124,8 @@ namespace Backend.Routes
                 .WithTags("Uploads")
                 .WithSummary("Cancel an upload and delete the chunks received so far")
                 .Produces<SuccessResponse>()
-                .Produces<ErrorResponse>(404).RequireAuthorization();
+                .Produces<ErrorResponse>(404).RequireAuthorization()
+                .LogsOtherAccountIds(OwnedKind.Upload, DeniedAccess.RouteId("id"));
         }
     }
 }

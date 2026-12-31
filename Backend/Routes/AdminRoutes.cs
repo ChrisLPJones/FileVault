@@ -147,6 +147,9 @@ namespace Backend.Routes
                 if (id == null)
                     return Results.Json(new { error = "Email already exists" }, statusCode: StatusCodes.Status409Conflict);
 
+                // The new account's address, with the administrator's IP
+                SecurityEventLog.TryLog(SecurityEvent.AccountCreated, http, user.Email.ToLowerInvariant());
+
                 await fs.CreateDefaultFoldersAsync(db, id.Value.ToString());
                 Audit(http, "create-user", id.Value.ToString());
                 return Results.Ok(new AdminCreatedUserResponse($"Account created for {user.Email.ToLowerInvariant()}", id.Value));

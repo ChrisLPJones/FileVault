@@ -643,7 +643,10 @@ namespace Backend.Test
                 audit.Should().Contain(e => e.Contains("set-password"));
                 audit.Should().Contain(e => e.Contains("mark-permanent"));
                 audit.Should().Contain(e => e.Contains("delete-user"));
-                logs.Entries.Should().NotContain(e => e.Contains(secret) || e.Contains(email));
+                // The one line that does name the new account: the security event for the log collector
+                var security = $"Backend.Services.SecurityEventLog|FV_SECURITY event=account_created user={email} ";
+                logs.Entries.Should().ContainSingle(e => e.StartsWith(security));
+                logs.Entries.Should().NotContain(e => e.Contains(secret) || (e.Contains(email) && !e.StartsWith(security)));
             }
             finally
             {

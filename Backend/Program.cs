@@ -161,6 +161,7 @@ namespace Backend
             builder.Services.AddScoped<AuthServices>();
             builder.Services.AddScoped<ShareService>();
             builder.Services.AddScoped<TrashService>();
+            builder.Services.AddScoped<OtherAccountCheck>();
             builder.Services.AddScoped<ChunkedUploadService>();
             builder.Services.AddScoped<AccountDeletionService>();
             // Read from config when first needed (and forced below at start-up), so a bad FILEVAULT_MODE stops the API

@@ -100,7 +100,13 @@ function DashboardPage() {
 
     const handleDelete = (filesToDelete) =>
         runAction(async () => {
-            await deleteAPI(filesToDelete.map((file) => file._id));
+            try {
+                await deleteAPI(filesToDelete.map((file) => file._id));
+            } catch (err) {
+                // An item removed elsewhere refuses the whole request, so show what is there now
+                await reloadFiles().catch(() => {});
+                throw err;
+            }
             const what = filesToDelete.length === 1 ? `"${filesToDelete[0].name}"` : `${filesToDelete.length} items`;
             setNotice(`Moved ${what} to the recycle bin`);
         }, "Could not delete items");

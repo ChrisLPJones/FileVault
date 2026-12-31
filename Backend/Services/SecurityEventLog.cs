@@ -18,6 +18,7 @@ namespace Backend.Services
         ShareDenied,
         AccessDenied,
         PasswordCheckFailed,
+        AccountCreated,
     }
 
     // One warning line per security event, for a log collector (Wazuh) to match:
@@ -41,6 +42,7 @@ namespace Backend.Services
             SecurityEvent.ShareDenied => "share_denied",
             SecurityEvent.AccessDenied => "access_denied",
             SecurityEvent.PasswordCheckFailed => "password_check_failed",
+            SecurityEvent.AccountCreated => "account_created",
             _ => "unknown_event",
         };
 
@@ -59,12 +61,13 @@ namespace Backend.Services
         }
 
         // For call sites without the service injected: resolves it and reads the signed-in email
-        // inside the same try/catch, so nothing here can break a request
-        public static void TryLog(SecurityEvent securityEvent, HttpContext http)
+        // (unless another account is the subject) inside the same try/catch, so nothing here can
+        // break a request
+        public static void TryLog(SecurityEvent securityEvent, HttpContext http, string? user = null)
         {
             try
             {
-                http.RequestServices.GetRequiredService<SecurityEventLog>().Log(securityEvent, http, EmailClaim(http.User));
+                http.RequestServices.GetRequiredService<SecurityEventLog>().Log(securityEvent, http, user ?? EmailClaim(http.User));
             }
             catch
             {
