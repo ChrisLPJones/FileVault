@@ -24,6 +24,14 @@ const Modal = ({
     }
   };
 
+  // The browser's own Escape (focus fell out of the dialog, say) closes it without a key press
+  // reaching it: tell the app. A file input inside fires "cancel" too, which isn't ours.
+  const handleCancel = (e) => {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    setShow(false);
+  };
+
   useEffect(() => {
     if (show) {
       modalRef.current.showModal();
@@ -45,6 +53,7 @@ const Modal = ({
       className={`fm-modal dialog ${contentClassName}`}
       style={{ width: dialogWidth }}
       onKeyDown={handleKeyDown}
+      onCancel={handleCancel}
     >
       <div className="fm-modal-header">
         <span className="fm-modal-heading">{heading}</span>

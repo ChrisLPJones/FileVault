@@ -18,6 +18,22 @@ describe("Modal", () => {
         delete HTMLDialogElement.prototype.showModal;
     });
 
+    it("tells the app when the browser closes it by itself, but not for a file input's cancel", () => {
+        HTMLDialogElement.prototype.showModal = vi.fn();
+        const setShow = vi.fn();
+        render(<Modal show setShow={setShow} heading="Upload"><input type="file" aria-label="File" /></Modal>);
+
+        fireEvent(screen.getByLabelText("File"), new Event("cancel", { bubbles: true }));
+        expect(setShow).not.toHaveBeenCalled();
+
+        const event = new Event("cancel", { cancelable: true });
+        fireEvent(screen.getByLabelText("File").closest("dialog"), event);
+        expect(setShow).toHaveBeenCalledTimes(1);
+        expect(setShow).toHaveBeenCalledWith(false);
+        expect(event.defaultPrevented).toBe(true);
+        delete HTMLDialogElement.prototype.showModal;
+    });
+
     it("closes its dialog when it is removed while open, so focus goes back", () => {
         // jsdom has no modal dialogs
         const showModal = (HTMLDialogElement.prototype.showModal = vi.fn());

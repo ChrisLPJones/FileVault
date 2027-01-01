@@ -73,6 +73,8 @@ const ContextMenu = ({ filesViewRef, contextMenuRef, menuItems, visible, clickPo
       <div
         ref={contextMenuRef}
         onContextMenu={handleContextMenu}
+        // Choosing an item leaves focus on the file row, where a dialog puts it back on closing
+        onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => e.stopPropagation()}
         className={`fm-context-menu ${top ? "visible" : "hidden"}`}
         style={{

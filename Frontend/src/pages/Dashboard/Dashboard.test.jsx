@@ -241,6 +241,18 @@ describe("Selection checkboxes", () => {
     });
 });
 
+describe("The right-click menu", () => {
+    it("leaves focus on the file row when an item is chosen, for the dialog to return to", async () => {
+        await renderDashboard();
+        tile("notes.txt").focus();
+        await userEvent.pointer({ keys: "[MouseRight]", target: tile("notes.txt") });
+        await userEvent.click(screen.getByText("Delete", { selector: ".fm-context-menu span" }));
+
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+        expect(tile("notes.txt")).toHaveFocus();
+    });
+});
+
 describe("Folder in the address", () => {
     it("opens the folder named in the address, and Docs shows in the breadcrumb", async () => {
         await renderDashboard("/dashboard?folder=%2FDocs", "inside.txt");
