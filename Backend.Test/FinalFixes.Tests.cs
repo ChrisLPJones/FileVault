@@ -9,8 +9,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Backend.Test
@@ -207,6 +211,127 @@ namespace Backend.Test
             public void Load() { }
             public IChangeToken GetReloadToken() => new CancellationChangeToken(CancellationToken.None);
             public IEnumerable<string> GetChildKeys(IEnumerable<string> earlierKeys, string? parentPath) => earlierKeys;
+        }
+    }
+
+    public class TokenLifetimeTests(WebApplicationFactory<Program> factory)
+        : IntegrationTestBase(factory, ("RateLimiting:email:PermitLimit", "1000"))
+    {
+        private static (long IssuedAt, long Expires) Times(string token)
+        {
+            var jwt = new JwtSecurityTokenHandler().ReadJwtToken(token);
+            return (long.Parse(jwt.Claims.Single(c => c.Type == "fv_iat_ms").Value),
+                long.Parse(jwt.Claims.Single(c => c.Type == "exp").Value));
+        }
+
+        [Fact]
+        public async Task ARenamedToken_ExpiresWithTheOldOne_AndIsRefusedWhenItWouldBe()
+        {
+            var email = NewEmail();
+            var client = await NewUserAsync(email: email);
+            var old = client.DefaultRequestHeaders.Authorization!.Parameter!;
+            await Task.Delay(1100);
+
+            var response = await client.PatchAsJsonAsync("/user/profile", new { firstName = "New", lastName = "Name" });
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            var renamed = (await ReadJsonAsync(response)).GetProperty("token").GetString()!;
+            Times(renamed).Should().Be(Times(old));
+            var other = Anonymous();
+            other.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", renamed);
+            (await other.GetAsync("/user/info")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            await ExecuteSqlAsync("UPDATE Users SET TokensValidAfter = @After WHERE Email = @Email",
+                ("@After", DateTimeOffset.FromUnixTimeMilliseconds(Times(old).IssuedAt + 5).UtcDateTime), ("@Email", email));
+            (await other.GetAsync("/user/info")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+            // Put the sessions back for the clean-up
+            await ExecuteSqlAsync("UPDATE Users SET TokensValidAfter = NULL WHERE Email = @Email", ("@Email", email));
+        }
+
+        [Fact]
+        public async Task TheTokenAfterAPasswordChange_IsAccepted()
+        {
+            var client = await NewUserAsync();
+
+            var response = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = "N3wPassword!" });
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            client.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", (await ReadJsonAsync(response)).GetProperty("token").GetString());
+            (await client.GetAsync("/user/info")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+    }
+
+    // A reset, or a request for an email change, under way while something ends the account's sessions
+    public class OvertakenRequestTests(WebApplicationFactory<Program> factory)
+        : IntegrationTestBase(factory, ("RateLimiting:email:PermitLimit", "1000"))
+    {
+        // Hold the account's row so the request stops at its write, end the sessions, let it go on
+        private async Task<HttpResponseMessage> OvertakeAsync(string userId, Func<Task<HttpResponseMessage>> request)
+        {
+            await using var blocker = new SqlConnection(
+                new SqlConnectionStringBuilder(TestEnvironment.ConnectionString) { Pooling = false }.ConnectionString);
+            await blocker.OpenAsync();
+            await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync();
+            async Task<object?> RunAsync(string sql)
+            {
+                await using var command = new SqlCommand(sql, blocker, transaction);
+                command.Parameters.AddWithValue("@Id", userId);
+                return await command.ExecuteScalarAsync();
+            }
+
+            await RunAsync("SELECT 1 FROM Users WITH (UPDLOCK, ROWLOCK) WHERE Id = @Id;");
+            var spid = Convert.ToInt32(await RunAsync("SELECT @@SPID"));
+            var pending = request();
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (Convert.ToInt32(await TestDatabase.ScalarAsync(Factory,
+                       "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @Session", ("@Session", spid))) == 0)
+            {
+                pending.IsCompleted.Should().BeFalse("the request should be waiting on the account's row");
+                DateTime.UtcNow.Should().BeBefore(deadline);
+                await Task.Delay(20);
+            }
+            await RunAsync("UPDATE Users SET TokensValidAfter = SYSUTCDATETIME() WHERE Id = @Id");
+            await transaction.CommitAsync();
+            return await pending;
+        }
+
+        private async Task<string> ScalarAsync(string sql, string name, object value) =>
+            (await TestDatabase.ScalarAsync(Factory, sql, (name, value)))!.ToString()!;
+
+        [Fact]
+        public async Task AResetPasswordInProgress_IsNotWritten()
+        {
+            var email = NewEmail();
+            await NewUserAsync(email: email);
+            var userId = await ScalarAsync("SELECT Id FROM Users WHERE Email = @Email", "@Email", email);
+            var token = new string('d', 43);
+            await ExecuteSqlAsync(@"INSERT INTO AccountTokens (UserId, Purpose, TokenHash, Email, ExpiresAt)
+                VALUES (@Id, 'reset-password', @Hash, @Email, DATEADD(hour, 1, SYSUTCDATETIME()))",
+                ("@Id", userId), ("@Hash", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))), ("@Email", email));
+            var before = await ScalarAsync("SELECT PasswordHash FROM Users WHERE Id = @Id", "@Id", userId);
+
+            var response = await OvertakeAsync(userId,
+                () => Anonymous().PostAsJsonAsync("/user/reset-password", new { token, newPassword = "N3wPassword!" }));
+
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync());
+            (await ScalarAsync("SELECT PasswordHash FROM Users WHERE Id = @Id", "@Id", userId)).Should().Be(before);
+        }
+
+        [Fact]
+        public async Task AnEmailChangeInProgress_IsNotStored()
+        {
+            var email = NewEmail();
+            var client = await NewUserAsync(email: email);
+            var userId = await ScalarAsync("SELECT Id FROM Users WHERE Email = @Email", "@Email", email);
+
+            var response = await OvertakeAsync(userId,
+                () => client.PostAsJsonAsync("/user/email/change", new { email = NewEmail(), currentPassword = Password }));
+
+            response.StatusCode.Should().Be(HttpStatusCode.Unauthorized, await response.Content.ReadAsStringAsync());
+            (await ScalarAsync("SELECT COUNT(*) FROM AccountTokens WHERE UserId = @Id AND Purpose = 'change-email'", "@Id", userId)).Should().Be("0");
+            await ExecuteSqlAsync("UPDATE Users SET TokensValidAfter = NULL WHERE Id = @Id", ("@Id", userId));
         }
     }
 

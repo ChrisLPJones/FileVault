@@ -19,7 +19,7 @@ namespace Backend.Routes
         // Returns the expiry, or the 429 result.
         private static async Task<(DateTime? Expires, IResult? Limited)> TrySendConfirmationAsync(
             Backend.Models.UserModel account, string email, DatabaseServices db, AccountEmailService emails,
-            FailureThrottle throttle, IConfiguration config)
+            FailureThrottle throttle, IConfiguration config, DatabaseServices.UserAuthState seen)
         {
             var maxPerDay = config.GetValue("EmailChange:MaxPerDay", 5);
             var cooldown = TimeSpan.FromSeconds(config.GetValue("EmailChange:ResendCooldownSeconds", 60));
@@ -31,11 +31,14 @@ namespace Backend.Routes
             // sent to it (its owner asked for nothing)
             var reserved = await db.IsAddressReservedAsync(email, account.Id.ToString());
             var (outcome, expires) = await emails.TrySendEmailChangeConfirmationAsync(account, email, db, maxPerDay, cooldown, taken,
-                () => !reserved && throttle.TryAcquire(ThrottleBucket.AddressEmail, $"change:{FailureThrottle.NormaliseEmail(email)}", out _));
+                () => throttle.TryAcquire(ThrottleBucket.AddressEmail, $"change:{FailureThrottle.NormaliseEmail(email)}", out _),
+                reserved, seen);
             return outcome switch
             {
                 DatabaseServices.EmailChangeStoreOutcome.DailyLimit => (null,
                     Results.Json(new { error = "Too many email change requests today. Please try again later." }, statusCode: 429)),
+                DatabaseServices.EmailChangeStoreOutcome.SessionEnded => (null,
+                    Results.Json(new { error = DatabaseServices.SessionEndedMessage }, statusCode: 401)),
                 DatabaseServices.EmailChangeStoreOutcome.NotFound => (null,
                     Results.NotFound(new { error = "User not found" })),
                 DatabaseServices.EmailChangeStoreOutcome.Cooldown => (null,
@@ -58,6 +61,8 @@ namespace Backend.Routes
                 IConfiguration config) =>
             {
                 var userId = user.GetUserId();
+                // Read before the account and its password (see TryStoreEmailChangeTokenAsync)
+                var seen = await db.GetUserAuthStateAsync(userId);
                 var account = await db.GetUserByUserId(userId);
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
@@ -78,7 +83,7 @@ namespace Backend.Routes
                 var pending = await db.GetPendingEmailAsync(userId);
                 var again = pending != null && string.Equals(pending.Email, email, StringComparison.OrdinalIgnoreCase);
 
-                var (expires, limited) = await TrySendConfirmationAsync(account, email, db, emails, throttle, config);
+                var (expires, limited) = await TrySendConfirmationAsync(account, email, db, emails, throttle, config, seen);
                 if (limited != null)
                     return limited;
                 if (!again && await db.IsEmailVerifiedAsync(userId))
@@ -106,11 +111,13 @@ namespace Backend.Routes
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
 
+                // Read before the pending change: an undo in between drops it or stops the store
+                var seen = await db.GetUserAuthStateAsync(userId);
                 var pending = await db.GetPendingEmailAsync(userId);
                 if (pending == null)
                     return Results.BadRequest(new { error = "There is no email change waiting to be confirmed" });
 
-                var (expires, limited) = await TrySendConfirmationAsync(account, pending.Email, db, emails, throttle, config);
+                var (expires, limited) = await TrySendConfirmationAsync(account, pending.Email, db, emails, throttle, config, seen);
                 if (limited != null)
                     return limited;
                 return Results.Ok(new EmailChangeRequestedResponse($"We've sent a new confirmation link to {pending.Email}", pending.Email, expires!.Value));
@@ -162,8 +169,8 @@ namespace Backend.Routes
                 if (result.OldEmailWasVerified && result.OldEmail != null)
                     emails.SendEmailChangedNotice(result.OldEmail, account.FirstName, account.Email, undo);
 
-                // New access token so the email claim is current; sessions are kept
-                return Results.Ok(new EmailChangeConfirmedResponse("Email address changed", account.Email, auth.GetJWTToken(account)));
+                // Access token with the new email claim, no longer lived than the one presented; sessions are kept
+                return Results.Ok(new EmailChangeConfirmedResponse("Email address changed", account.Email, auth.RefreshClaims(account, user)));
             })
                 .WithTags("Account")
                 .WithSummary("Confirm the pending email change with the token from the email sent to the new address (sign in as the account that asked)")

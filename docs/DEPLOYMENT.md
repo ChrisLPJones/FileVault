@@ -353,7 +353,8 @@ Changing the email address from Settings is limited per account to `EmailChange_
 confirmation links per 24 hours (default 5) and `EmailChange__ResendCooldownSeconds` between them
 (default 60), checked and counted in one step per account so parallel requests can't exceed them, on top of the per-IP `RateLimiting__email__PermitLimit`. The link goes to the new
 address and must be opened while signed in as that account (it points at `App:FrontendUrl`, like the
-other email links); the old address stays the login until then. No database change is needed.
+other email links); the old address stays the login until then. `db-init` adds an index for this, so it must run before the new API
+(the compose files do that).
 
 **Undoing a change.** With a mail server configured (`SMTP_HOST`), the notice sent to a confirmed old
 address after a change has a link that undoes it. The link works once, for `EmailChange__UndoDays`

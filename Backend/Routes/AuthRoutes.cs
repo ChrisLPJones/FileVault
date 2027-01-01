@@ -111,6 +111,8 @@ namespace Backend.Routes
                 // Wrong passwords make the next try wait, per submitted address whether or not it has an
                 // account. A browser that has signed in to the account before has its own count, so
                 // strangers can't make its owner wait.
+                // The issue time of the token, taken before anything that authorises it
+                var issuedAt = DateTime.UtcNow;
                 var account = FailureThrottle.NormaliseEmail(login.Identifier);
                 var known = await db.GetSignInAccountAsync(login.Identifier);
                 // Read before the password is checked: a reset or undo after that must not be signed past
@@ -166,7 +168,7 @@ namespace Backend.Routes
                 remembered.Remember(http, userRecord.Id, browser);
 
                 securityLog.Log(SecurityEvent.LoginOk, http, userRecord.Email);
-                return Results.Ok(new { Success = auth.GetJWTToken(userRecord) });
+                return Results.Ok(new { Success = auth.GetJWTToken(userRecord, issuedAt) });
             })
                 .WithTags("Account")
                 .WithSummary("Log in with email and password: returns an access token and sets the refresh-token cookie " +
@@ -183,6 +185,7 @@ namespace Backend.Routes
                 AuthServices auth,
                 DatabaseServices db) =>
             {
+                var issuedAt = DateTime.UtcNow; // before the rotation that authorises it
                 var (user, racedWithinGrace) = await auth.RotateRefreshTokenAsync(db, http);
                 if (user == null)
                 {
@@ -196,7 +199,7 @@ namespace Backend.Routes
                         : Results.Json(new { error = "Session expired" }, statusCode: 401);
                 }
 
-                return Results.Ok(new { Success = auth.GetJWTToken(user) });
+                return Results.Ok(new { Success = auth.GetJWTToken(user, issuedAt) });
             })
                 .WithTags("Account")
                 .WithSummary("Get a new access token using the refresh-token cookie")
@@ -284,14 +287,14 @@ namespace Backend.Routes
 
                 await db.UpdateNameAsync(userId, firstName, lastName);
 
-                // New access token, as before
+                // The presented token with the new name, no longer lived
                 account.FirstName = firstName;
                 account.LastName = lastName;
 
-                return Results.Ok(new { Success = "Profile updated", Token = auth.GetJWTToken(account) });
+                return Results.Ok(new { Success = "Profile updated", Token = auth.RefreshClaims(account, user) });
             })
                 .WithTags("Account")
-                .WithSummary("Change first and last name (returns a new access token); the email is optional and must be unchanged, " +
+                .WithSummary("Change first and last name (returns the access token again with the new name, same expiry); the email is optional and must be unchanged, " +
                     "change it with POST /user/email/change")
                 .Produces<TokenUpdateResponse>()
                 .Produces<ErrorResponse>(400).RequireAuthorization();
@@ -347,7 +350,7 @@ namespace Backend.Routes
                 // Ended again already: no new access token for this client
                 if (session == null)
                     return Results.Json(new { error = DatabaseServices.SessionEndedMessage }, statusCode: 401);
-                return Results.Ok(new { Success = "Password changed", Token = auth.GetJWTToken(account) });
+                return Results.Ok(new { Success = "Password changed", Token = auth.GetJWTToken(account, changedAt) });
             })
                 .WithTags("Account")
                 .WithSummary("Change password (ends other sessions and stops their access tokens working, returns a new access token)")

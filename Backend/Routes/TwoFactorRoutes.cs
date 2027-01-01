@@ -25,6 +25,7 @@ namespace Backend.Routes
                     (string.IsNullOrWhiteSpace(request.Code) && string.IsNullOrWhiteSpace(request.RecoveryCode)))
                     return Results.BadRequest(new { error = "Enter the code from your authenticator app or a recovery code" });
 
+                var issuedAt = DateTime.UtcNow; // before anything that authorises the session
                 var retryAfter = TimeSpan.Zero;
                 var delay = TimeSpan.Zero;
                 string? browser = null;
@@ -89,7 +90,7 @@ namespace Backend.Routes
                 await db.UpdateUserLastLogin(user.Id.ToString(), DeviceDescription.IpAddress(http));
                 remembered.Remember(http, user.Id, browser, enrolment);
                 securityLog.Log(SecurityEvent.LoginOk, http, user.Email);
-                return Results.Ok(new { Success = auth.GetJWTToken(user) });
+                return Results.Ok(new { Success = auth.GetJWTToken(user, issuedAt) });
             })
                 .WithTags("Account")
                 .WithSummary("Finish logging in with two-factor authentication: send the challenge from /user/login with a code (or recovery code)")

@@ -59,13 +59,19 @@ namespace Backend.Routes
                 if (passwordError != null || request?.NewPassword is null)
                     return Results.BadRequest(new { error = passwordError ?? "New password is required" });
 
-                var use = await AccountEmailService.ConsumeAsync(request.Token, AccountEmailService.ResetPurpose, db);
+                // The account's state as it was before the link is used: if an undo (or anything else
+                // that ends its sessions) commits from here on, the new password is not written
+                var hash = AccountEmailService.HashIfWellFormed(request.Token);
+                var owner = hash == null ? null : await db.FindAccountTokenUserAsync(AccountEmailService.ResetPurpose, hash);
+                var seen = owner == null ? null : await db.GetUserAuthStateAsync(owner);
+
+                var use = seen == null ? null : await AccountEmailService.ConsumeAsync(request.Token, AccountEmailService.ResetPurpose, db);
                 var user = use == null ? null : await db.GetUserByUserId(use.UserId);
-                if (use == null || user == null || (await db.GetUserAuthStateAsync(use.UserId)).Suspended)
+                if (use == null || user == null || seen!.Suspended)
                     return Results.BadRequest(new { error = "This reset link is invalid or has expired. Please ask for a new one." });
 
                 // Signs out every session and stops the access tokens already issued
-                var result = await db.SetPasswordAndSignOutAsync(use.UserId, auth.GeneratePasswordHash(request.NewPassword));
+                var result = await db.SetPasswordAndSignOutAsync(use.UserId, auth.GeneratePasswordHash(request.NewPassword), seen: seen);
                 if (!result.Success)
                     return Results.BadRequest(new { error = "This reset link is invalid or has expired. Please ask for a new one." });
                 tokenGate.Evict(use.UserId);

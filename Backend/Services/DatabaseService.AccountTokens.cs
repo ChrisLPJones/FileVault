@@ -92,6 +92,20 @@ public partial class DatabaseServices
 
     public record AccountTokenUse(string UserId, string? Email);
 
+    // The account of a token that can still be used, without using it; null otherwise
+    public async Task<string?> FindAccountTokenUserAsync(string purpose, string tokenHash)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var command = new SqlCommand(@"
+            SELECT UserId FROM AccountTokens
+            WHERE TokenHash = @TokenHash AND Purpose = @Purpose AND UsedAt IS NULL AND ExpiresAt > SYSUTCDATETIME()", connection);
+        AddTokenHash(command, tokenHash);
+        command.Parameters.AddWithValue("@Purpose", purpose);
+        return await command.ExecuteScalarAsync() is Guid id ? id.ToString() : null;
+    }
+
     // Atomically use a token: returns its user (and email) if it was unused and unexpired, else null
     public async Task<AccountTokenUse?> ConsumeAccountTokenAsync(string purpose, string tokenHash)
     {

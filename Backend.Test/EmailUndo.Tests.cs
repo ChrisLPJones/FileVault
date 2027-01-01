@@ -258,6 +258,30 @@ namespace Backend.Test
         }
 
         [Fact]
+        public async Task AskingTwice_MovesTheExpiry_ForAReservedAddressAsForAFreeOne()
+        {
+            var email = NewEmail();
+            var client = await NewUserAsync(_app, email);
+            await ChangeEmailAsync(client, email, NewEmail());
+            var stranger = await NewUserAsync(_app);
+            var sent = _emails.Sent.Count(m => m.To == email);
+
+            foreach (var address in new[] { email, NewEmail() })
+            {
+                async Task<DateTime> AskAsync()
+                {
+                    var response = await stranger.PostAsJsonAsync("/user/email/change", new { email = address, currentPassword = Password });
+                    response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+                    return (await ReadJsonAsync(response)).GetProperty("expiresAt").GetDateTime();
+                }
+                var first = await AskAsync();
+                await Task.Delay(30);
+                (await AskAsync()).Should().BeAfter(first);
+            }
+            _emails.Sent.Count(m => m.To == email).Should().Be(sent);
+        }
+
+        [Fact]
         public async Task TheAddressIsFreeAgain_WhenTheLinkExpires_OrIsEndedByUsingAnEarlierOne()
         {
             var first = NewEmail();

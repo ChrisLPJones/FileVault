@@ -72,15 +72,18 @@ namespace Backend.Services
             return BCrypt.Net.BCrypt.HashPassword(password);
         }
 
-        // Generates a short-lived JWT access token for a valid user
-        public string GetJWTToken(UserModel user)
+        // Generates a short-lived JWT access token for a valid user. issuedAt is what AccessTokenGate
+        // compares with TokensValidAfter: a caller that signs someone in passes the time taken before
+        // the database work that authorised it, so a token made while a reset or an undo commits
+        // counts as older. The lifetime runs from it unless `expires` is given.
+        public string GetJWTToken(UserModel user, DateTime? issuedAt = null, DateTime? expires = null)
         {
             var jwtConfig = _config.GetSection("Jwt");
 
             var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtConfig["Key"] ?? throw new InvalidOperationException("Jwt:Key is not set.")));
             var credentials = new SigningCredentials(securityKey, SecurityAlgorithms.HmacSha256);
 
-            var now = DateTime.UtcNow;
+            var now = issuedAt ?? DateTime.UtcNow;
             var claims = new[]
             {
                 new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -95,7 +98,8 @@ namespace Backend.Services
             {
                 Subject = new ClaimsIdentity(claims),
                 IssuedAt = now,
-                Expires = now.AddMinutes(jwtConfig.GetValue("ExpireMinutes", 15)),
+                NotBefore = now,
+                Expires = expires ?? now.AddMinutes(jwtConfig.GetValue("ExpireMinutes", 15)),
                 Issuer = jwtConfig["Issuer"],
                 Audience = jwtConfig["Audience"],
                 SigningCredentials = credentials,
@@ -104,6 +108,20 @@ namespace Backend.Services
             var handler = new JwtSecurityTokenHandler();
             var token = handler.CreateToken(tokenDescriptor);
             return handler.WriteToken(token);
+        }
+
+        // The presented access token again with the account's current name and email: same issue time
+        // and expiry, so renaming or changing address can't keep a token alive or make it newer than
+        // a change that ends it. (A token without the claims counts as the oldest there can be.)
+        public string RefreshClaims(UserModel user, ClaimsPrincipal presented)
+        {
+            var issuedAt = long.TryParse(presented.FindFirst(AccessTokenGate.IssuedAtMillisecondsClaim)?.Value, out var ms)
+                ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime
+                : DateTime.UnixEpoch;
+            var expires = long.TryParse(presented.FindFirst(JwtRegisteredClaimNames.Exp)?.Value, out var seconds)
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+                : DateTime.UtcNow;
+            return GetJWTToken(user, issuedAt, expires);
         }
 
         // Validates credentials by email address.
