@@ -331,7 +331,7 @@ namespace Backend.Routes
                 // password is right; a reset by email clears the count
                 if (!throttle.TryAcquire(ThrottleBucket.PasswordChange, userId, out var retryAfter))
                     return Throttling.TooManyAttempts(http, retryAfter, account.Email,
-                        "You've changed your password too many times. Please try again later.");
+                        Throttling.ConfirmationsExhausted(http));
 
                 // Looked up before the change, which ends what browsers remembered until now
                 var browser = remembered.Find(http, account.Id, seen.TokensValidAfter);

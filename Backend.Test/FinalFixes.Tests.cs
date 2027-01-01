@@ -375,7 +375,7 @@ namespace Backend.Test
             limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             limited.Headers.RetryAfter!.Delta!.Value.Should().BeGreaterThan(TimeSpan.Zero);
             (await ReadJsonAsync(limited)).GetProperty("error").GetString().Should()
-                .Be("You've changed your password too many times. Please try again later.");
+                .StartWith("Too many attempts. Please try again later, or "); // how to get back in
             logs.Messages.Select(m => m.Message).Should().Contain($"FV_SECURITY event=rate_limited user={email} ip=-");
 
             (await admin.PutAsJsonAsync($"/admin/users/{userId}/password", new { password = "Adm1nSetPassword" }))
