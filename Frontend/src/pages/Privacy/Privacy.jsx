@@ -57,7 +57,8 @@ function Privacy() {
                     <li>When you last signed in and the IP address you used. Only the latest sign-in is kept.</li>
                     <li>
                         A count of wrong passwords and codes at sign-in, by email address, so that guessing gets slower.
-                        It is held in the server's memory only, for up to a day.
+                        It is held only in the server's memory. It stops counting after a day without another wrong try,
+                        and is gone when the server restarts.
                     </li>
                     <li>When you were last active on the site.</li>
                     <li>

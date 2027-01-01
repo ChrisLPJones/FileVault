@@ -245,6 +245,8 @@ namespace Backend.Test
         [InlineData("expired")]
         [InlineData("another account's")]
         [InlineData("from before a password change")]
+        [InlineData("not base64")]
+        [InlineData("truncated")]
         public async Task ACookieThatIsNoGood_CountsAsNoCookie(string kind)
         {
             var client = NewEmail();
@@ -259,6 +261,12 @@ namespace Backend.Test
                     var value = Uri.UnescapeDataString(cookie["fv_browser=".Length..]).ToCharArray();
                     value[20] = value[20] == 'A' ? 'B' : 'A';
                     cookie = "fv_browser=" + Uri.EscapeDataString(new string(value));
+                    break;
+                case "not base64":
+                    cookie = "fv_browser=*not*base64*";
+                    break;
+                case "truncated":
+                    cookie = cookie[..(cookie.Length / 2)];
                     break;
                 case "expired":
                     _clock.Advance(TimeSpan.FromDays(181));
@@ -295,6 +303,83 @@ namespace Backend.Test
                 await WrongTimesAsync(Stranger(), email, 5);
                 (await SignInAsync(Stranger(), email, Password, cookie)).StatusCode.Should().Be(HttpStatusCode.OK);
             }
+        }
+
+        private async Task<HttpStatusCode> DuringAnAttackAsync(string email, string cookie)
+        {
+            _clock.Advance(TimeSpan.FromHours(24));
+            await WrongTimesAsync(Stranger(), email, 5);
+            return (await SignInAsync(Stranger(), email, Password, cookie)).StatusCode;
+        }
+
+        [Fact]
+        public async Task ABrowser_RemembersFiveAccounts_DroppingTheOneSignedInToLongestAgo()
+        {
+            var emails = new List<string>();
+            string? cookie = null;
+            for (var i = 0; i < RememberedBrowser.MaxAccounts + 1; i++)
+            {
+                emails.Add(await AccountAsync());
+                cookie = await RememberedAsync(emails[i], cookie);
+            }
+
+            (await DuringAnAttackAsync(emails[0], cookie!)).Should().Be(HttpStatusCode.TooManyRequests);
+            foreach (var email in emails.Skip(1))
+                (await DuringAnAttackAsync(email, cookie!)).Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task DeletingOneAccount_KeepsTheOthersRemembered()
+        {
+            var staying = await AccountAsync();
+            var leaving = await AccountAsync();
+            var cookie = await RememberedAsync(leaving, await RememberedAsync(staying));
+            var client = await LogInAsync(_app, leaving);
+            var request = new HttpRequestMessage(HttpMethod.Delete, "/user") { Content = JsonContent.Create(new { password = Password }) };
+            request.Headers.Add("Authorization", client.DefaultRequestHeaders.Authorization!.ToString());
+            request.Headers.Add("Cookie", cookie);
+
+            var deleted = await Stranger().SendAsync(request);
+
+            deleted.StatusCode.Should().Be(HttpStatusCode.OK, await deleted.Content.ReadAsStringAsync());
+            var rest = BrowserCookieOf(deleted);
+            rest.Length.Should().BeLessThan(cookie.Length).And.BeGreaterThan("fv_browser=".Length);
+            (await DuringAnAttackAsync(staying, rest)).Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
+        public async Task TurningTwoFactorOffAndOnAgain_EndsTheBrowsersOwnCodeCount()
+        {
+            var email = await AccountAsync();
+            var signedIn = await SignInAsync(Stranger(), email, Password);
+            var cookie = BrowserCookieOf(signedIn);
+            var owner = await LogInAsync(_app, email);
+            var first = await EnableWithCookieAsync(owner, cookie);
+            var disable = await owner.PostAsJsonAsync("/user/2fa/disable", new { password = Password, code = CodeNow(first.secret) });
+            disable.StatusCode.Should().Be(HttpStatusCode.OK, await disable.Content.ReadAsStringAsync());
+            _clock.Advance(TimeSpan.FromSeconds(Totp.StepSeconds));
+            var secret = await EnableTwoFactorAsync(await LogInAsync(_app, email)); // without the cookie
+
+            await WrongCodesAsync(email, 5);
+
+            (await CodeAsync(await ChallengeAsync(email, first.cookie), CodeNow(secret), first.cookie))
+                .StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        private async Task<(byte[] secret, string cookie)> EnableWithCookieAsync(HttpClient client, string cookie)
+        {
+            var setup = await ReadJsonAsync(await client.PostAsJsonAsync("/user/2fa/setup", new { password = Password }));
+            var secret = FromBase32(setup.GetProperty("secret").GetString()!);
+            var request = new HttpRequestMessage(HttpMethod.Post, "/user/2fa/enable")
+            {
+                Content = JsonContent.Create(new { code = CodeNow(secret) })
+            };
+            request.Headers.Add("Authorization", client.DefaultRequestHeaders.Authorization!.ToString());
+            request.Headers.Add("Cookie", cookie);
+            var enabled = await Stranger().SendAsync(request);
+            enabled.StatusCode.Should().Be(HttpStatusCode.OK, await enabled.Content.ReadAsStringAsync());
+            _clock.Advance(TimeSpan.FromSeconds(Totp.StepSeconds));
+            return (secret, BrowserCookieOf(enabled));
         }
 
         [Fact]
@@ -454,6 +539,76 @@ namespace Backend.Test
             (await CodeAsync(await ChallengeAsync(email, cookie), CodeNow(secret), cookie)).StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
+        private async Task<byte[]> EnableTwoFactorAsync(HttpClient client)
+        {
+            var setup = await ReadJsonAsync(await client.PostAsJsonAsync("/user/2fa/setup", new { password = Password }));
+            var secret = FromBase32(setup.GetProperty("secret").GetString()!);
+            (await client.PostAsJsonAsync("/user/2fa/enable", new { code = CodeNow(secret) })).StatusCode.Should().Be(HttpStatusCode.OK);
+            _clock.Advance(TimeSpan.FromSeconds(Totp.StepSeconds));
+            return secret;
+        }
+
+        private static void Authorize(HttpClient client, string token) =>
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+        // Signs in with the password only, in a browser that keeps its cookies
+        private async Task<HttpClient> BrowserAsync(string email)
+        {
+            var browser = _app.CreateClient();
+            var response = await SignInAsync(browser, email, Password);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            Authorize(browser, (await ReadJsonAsync(response)).GetProperty("success").GetString()!);
+            return browser;
+        }
+
+        [Fact]
+        public async Task CookiesFromThePasswordAlone_ShareTheAccountsCodeCount()
+        {
+            var email = await AccountAsync();
+            var cookies = new[] { await RememberedAsync(email), await RememberedAsync(email), await RememberedAsync(email) };
+            var secret = await EnableTwoFactorAsync(await BrowserAsync(email));
+
+            await WrongCodesAsync(email, 5, cookies[0]);
+
+            foreach (var cookie in cookies.Skip(1))
+                (await CodeAsync(await ChallengeAsync(email, cookie), CodeNow(secret), cookie))
+                    .StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
+
+        [Fact]
+        public async Task TheBrowserThatTurnedTwoFactorOn_KeepsItsOwnCodeCount_AlsoAfterAPasswordChange()
+        {
+            const string changed = "Changed1Pass";
+            var email = await AccountAsync();
+            var browser = await BrowserAsync(email);
+            var secret = await EnableTwoFactorAsync(browser);
+            await Task.Delay(50);
+            _clock.Advance(TimeSpan.FromMinutes(1));
+
+            async Task CodeGetsInWhileOthersWaitAsync(string password)
+            {
+                var attacker = await ChallengeAsync(email, password: password);
+                for (var i = 0; i < 5; i++)
+                    (await CodeAsync(attacker, "000000")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+                (await CodeAsync(await ChallengeAsync(email, password: password), CodeNow(secret)))
+                    .StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+                var challenge = (await ReadJsonAsync(await SignInAsync(browser, email, password))).GetProperty("challengeToken").GetString();
+                var response = await browser.PostAsJsonAsync("/user/login/2fa", new { challengeToken = challenge, code = CodeNow(secret) });
+                response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+                Authorize(browser, (await ReadJsonAsync(response)).GetProperty("success").GetString()!);
+                _clock.Advance(TimeSpan.FromHours(24));
+            }
+
+            await CodeGetsInWhileOthersWaitAsync(Password);
+
+            var change = await browser.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
+            change.StatusCode.Should().Be(HttpStatusCode.OK, await change.Content.ReadAsStringAsync());
+            change.Headers.GetValues("Set-Cookie").Should().Contain(c => c.StartsWith("fv_browser=", StringComparison.Ordinal));
+
+            await CodeGetsInWhileOthersWaitAsync(changed);
+        }
+
         [Fact]
         public async Task APasswordResetByEmail_ClearsTheWaits_AndRemembersThatBrowser()
         {
@@ -481,6 +636,14 @@ namespace Backend.Test
 
             await WrongTimesAsync(Stranger(), email, 5);
             (await SignInAsync(Stranger(), email, changed, cookie)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            // The link alone earns no count of wrong codes
+            _clock.Advance(TimeSpan.FromHours(24));
+            var attacker = await ChallengeAsync(email, password: changed);
+            for (var i = 0; i < 5; i++)
+                (await CodeAsync(attacker, "000000")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await CodeAsync(await ChallengeAsync(email, cookie, changed), CodeNow(secret), cookie))
+                .StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         }
     }
 

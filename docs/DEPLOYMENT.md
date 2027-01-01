@@ -268,12 +268,16 @@ Nothing is locked for good.
   don't lengthen it. A refused code doesn't use up one of the sign-in's 5 code tries. A sign-in waits
   for its code for 5 minutes, so after a longer wait the password is asked for again.
 - A success clears that count, and so do 24 hours without a failure.
-- **Remembered browsers.** After a complete sign-in (two-factor included) the browser gets the cookie
-  `fv_browser` (`HttpOnly`, `SameSite=Strict`, `/user`, 180 days, `Secure` like the refresh cookie).
-  It gives that browser its own count for the account, with the same waits, so someone guessing from
-  elsewhere can't make the owner wait. It never replaces the password or the code. It survives logging
-  out, and holds up to 5 accounts. A password change or reset and a suspension end what other browsers
-  remembered; "sign out everywhere else" in Settings does not. A master key rotation forgets every browser.
+- **Remembered browsers.** After a sign-in that gets all the way through, and after a password reset by
+  email link, the browser gets the cookie `fv_browser` (`HttpOnly`, `SameSite=Strict`, `/user`,
+  180 days, `Secure` like the refresh cookie). It gives that browser its own count of wrong passwords
+  for the account, with the same waits, so someone guessing from elsewhere can't make the owner wait.
+  It gets its own count of wrong codes only once a code has been entered in it (at sign-in, or when
+  turning two-factor on), and only until two-factor is turned off or set up again; otherwise its wrong
+  codes count against the account. It never replaces the password or the code. It survives logging
+  out, and holds up to 5 accounts. A password change or reset, a suspension and the "this wasn't me"
+  link in the email-change mail end what other browsers remembered; "sign out everywhere else" in
+  Settings does not. A master key rotation forgets every browser.
 - The settings are `SignInDelay:FreeAttempts` (4), `FirstSeconds` (30), `MaxSeconds` (900, at most
   86400) and `ResetHours` (24, at least as long as `MaxSeconds`). The API refuses to start on
   impossible values.
