@@ -179,7 +179,7 @@ namespace Backend.Services
         private async Task FinishRefreshTokenAsync(string userId, DatabaseServices db, HttpContext http, string token, DateTime expiresAt)
         {
             await BestEffortAsync(http, () => db.TouchActivityAsync(userId));
-            http.Response.Cookies.Append(RefreshCookieName, token, RefreshCookieOptions(http, expiresAt));
+            http.Response.Cookies.Append(RefreshCookieName, token, AccountCookieOptions(http, expiresAt));
         }
 
         // For bookkeeping after the new token is committed: failing the request now would lose the
@@ -204,12 +204,12 @@ namespace Backend.Services
                 : null;
 
         public static void ClearRefreshCookie(HttpContext http) =>
-            http.Response.Cookies.Delete(RefreshCookieName, RefreshCookieOptions(http, null));
+            http.Response.Cookies.Delete(RefreshCookieName, AccountCookieOptions(http, null));
 
         // httpOnly so scripts can't read it; scoped to /user so it's only sent to account endpoints.
         // Secure on HTTPS requests (behind a proxy, see ForwardedHeaders:Enabled), or always with
         // Jwt:SecureRefreshCookie.
-        private static CookieOptions RefreshCookieOptions(HttpContext http, DateTime? expiresAt) => new()
+        internal static CookieOptions AccountCookieOptions(HttpContext http, DateTime? expiresAt) => new()
         {
             HttpOnly = true,
             Secure = http.Request.IsHttps ||

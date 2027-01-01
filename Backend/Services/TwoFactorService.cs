@@ -112,13 +112,18 @@ public class TwoFactorService
             return (ChallengeOutcome.Expired, null);
 
         var tokenHash = HashToken(challengeToken);
-        var userId = await _db.StartLoginChallengeAttemptAsync(tokenHash, MaxChallengeAttempts);
+        var userId = await _db.GetLoginChallengeUserAsync(tokenHash, MaxChallengeAttempts);
         if (userId == null)
             return (ChallengeOutcome.Expired, null);
 
-        // The per-account limit on wrong codes, checked before this one is
+        // The wait after wrong codes, checked before this one is. A try refused here doesn't use up
+        // one of the challenge's.
         if (allowAttempt != null && !await allowAttempt(userId))
             return (ChallengeOutcome.Refused, userId);
+
+        // Taken in one step: parallel requests can't get more tries than the challenge has
+        if (await _db.StartLoginChallengeAttemptAsync(tokenHash, MaxChallengeAttempts) == null)
+            return (ChallengeOutcome.Expired, null);
 
         if (!await VerifyAsync(userId, code, recoveryCode))
             return (ChallengeOutcome.WrongCode, userId);

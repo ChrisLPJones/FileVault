@@ -55,6 +55,11 @@ function Privacy() {
                     </li>
                     <li>Share links you create, and your profile picture and two-factor setup if you add them.</li>
                     <li>When you last signed in and the IP address you used. Only the latest sign-in is kept.</li>
+                    <li>
+                        A count of wrong passwords and codes at sign-in, by email address, so that guessing gets slower.
+                        It is held only in the server's memory. It stops counting after a day without another wrong try,
+                        and is gone when the server restarts.
+                    </li>
                     <li>When you were last active on the site.</li>
                     <li>
                         A security log kept by the server. It records your email address, your IP address and what
@@ -113,7 +118,9 @@ function Privacy() {
                 <h2>Cookies and other sites</h2>
                 <ul>
                     <li>
-                        One cookie, which keeps you signed in. Your browser also stores your theme, colour and folder
+                        Two cookies. One keeps you signed in. The other is set when you sign in and marks this browser as
+                        one you have used, so that someone guessing your password elsewhere can't make you wait. It stays
+                        after you sign out, for up to 180 days. Your browser also stores your theme, colour and folder
                         panel choices and a note that you are signed in. None of this is sent to advertisers or anyone else.
                     </li>
                     <li>No analytics, adverts or other sites' content are loaded; the font is served from this site.</li>

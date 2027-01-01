@@ -18,6 +18,7 @@ namespace Backend.Routes
                 AuthServices auth,
                 DatabaseServices db,
                 FailureThrottle throttle,
+                RememberedBrowser remembered,
                 SecurityEventLog securityLog) =>
             {
                 if (request == null ||
@@ -25,23 +26,28 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = "Enter the code from your authenticator app or a recovery code" });
 
                 var retryAfter = TimeSpan.Zero;
-                (ThrottleBucket Bucket, string Key) counted = default;
+                var delay = TimeSpan.Zero;
+                string? browser = null;
+                byte[]? enrolment = null;
+                var countKey = "";
                 var (outcome, userId) = await twoFactor.RedeemLoginChallengeAsync(
                     request.ChallengeToken, request.Code, request.RecoveryCode, async id =>
                     {
-                        // A separate, higher limit from the address the owner last signed in from
-                        counted = Throttling.SignInKey(ThrottleBucket.TwoFactor, ThrottleBucket.TwoFactorKnownAddress,
-                            id, await db.GetLastLoginIpByIdAsync(id), http.Connection.RemoteIpAddress);
-                        return throttle.TryAcquire(counted.Bucket, counted.Key, out retryAfter);
+                        // Counted apart from wrong passwords, and apart for a remembered browser in which a
+                        // code of this setup was entered before: the password alone must not earn a count
+                        enrolment = (await db.GetTwoFactorStateAsync(id))?.ProtectedSecret is { } secret
+                            ? RememberedBrowser.EnrolmentOf(secret)
+                            : null;
+                        browser = remembered.Find(http, Guid.Parse(id), (await db.GetUserAuthStateAsync(id)).TokensValidAfter,
+                            enrolment, out var passedTwoFactor);
+                        countKey = Throttling.SignInCountKey(id, passedTwoFactor ? browser : null);
+                        return throttle.TryAcquire(ThrottleBucket.TwoFactor, countKey, out retryAfter, out delay);
                     });
 
                 if (outcome == TwoFactorService.ChallengeOutcome.Refused)
-                    return Throttling.TooManyAttempts(http, retryAfter, (await db.GetUserByUserId(userId!))?.Email);
+                    return Throttling.SignInDelayed(http, retryAfter, (await db.GetUserByUserId(userId!))?.Email);
                 if (outcome == TwoFactorService.ChallengeOutcome.Success)
-                {
-                    throttle.Reset(ThrottleBucket.TwoFactor, userId!);
-                    throttle.Reset(counted.Bucket, counted.Key!);
-                }
+                    throttle.Reset(ThrottleBucket.TwoFactor, countKey);
 
                 if (outcome == TwoFactorService.ChallengeOutcome.WrongCode)
                 {
@@ -50,6 +56,8 @@ namespace Backend.Routes
                     try { failedUser = userId == null ? null : (await db.GetUserByUserId(userId))?.Email ?? SecurityEventLog.UnknownUser; }
                     catch { failedUser = null; }
                     securityLog.Log(SecurityEvent.TwoFactorFailed, http, failedUser);
+                    if (delay > TimeSpan.Zero)
+                        securityLog.Log(SecurityEvent.TwoFactorDelayed, http, failedUser);
                     return Results.Json(new { error = "That code isn't valid" }, statusCode: 401);
                 }
 
@@ -72,6 +80,7 @@ namespace Backend.Routes
                 }
 
                 await db.UpdateUserLastLogin(user.Id.ToString(), DeviceDescription.IpAddress(http));
+                remembered.Remember(http, user.Id, browser, enrolment);
                 securityLog.Log(SecurityEvent.LoginOk, http, user.Email);
                 return Results.Ok(new { Success = auth.GetJWTToken(user) });
             })
@@ -137,6 +146,7 @@ namespace Backend.Routes
                 TwoFactorService twoFactor,
                 DatabaseServices db,
                 AuthServices auth,
+                RememberedBrowser remembered,
                 SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
@@ -153,6 +163,12 @@ namespace Backend.Routes
                 var current = await auth.CurrentSessionIdAsync(db, http);
                 var others = (await db.GetActiveSessionsAsync(userId)).Count(s => s.Id != current);
                 await db.RevokeOtherSessionsAsync(userId, current);
+
+                // A code was just proved here. Only for a browser already remembered: no new IDs from here.
+                var id = Guid.Parse(userId);
+                if (remembered.Find(http, id, (await db.GetUserAuthStateAsync(userId)).TokensValidAfter) is { } browser &&
+                    (await db.GetTwoFactorStateAsync(userId))?.ProtectedSecret is { } secret)
+                    remembered.Remember(http, id, browser, RememberedBrowser.EnrolmentOf(secret));
 
                 securityLog.Log(SecurityEvent.TwoFactorChanged, http, SecurityEventLog.EmailClaim(user));
                 return Results.Ok(new TwoFactorEnabledResponse(codes, others));

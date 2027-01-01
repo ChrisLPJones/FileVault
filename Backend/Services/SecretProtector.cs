@@ -18,6 +18,7 @@ public sealed class SecretProtector
     {
         AccountSecrets,
         ShareLinks,
+        RememberedBrowser,
     }
 
     private const int NonceSize = 12;
@@ -48,6 +49,7 @@ public sealed class SecretProtector
         {
             [Purpose.AccountSecrets] = Derive("FileVault account secrets v1"),
             [Purpose.ShareLinks] = Derive("FileVault share link secrets v1"),
+            [Purpose.RememberedBrowser] = Derive("FileVault remembered browser v1"),
         };
         _hashKey = DeriveRecoveryHashKey(masterKey);
     }

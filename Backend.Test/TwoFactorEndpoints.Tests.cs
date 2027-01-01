@@ -410,6 +410,8 @@ namespace Backend.Test
             sixth.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
             (await sixth.Content.ReadAsStringAsync()).Should().Contain("log in again");
 
+            // Five wrong codes in a row also make the account's next try wait (see SignInDelayTests)
+            clock.Advance(TimeSpan.FromSeconds(30));
             (await FinishLoginAsync(client, await StartLoginAsync(client, email), CodeNow(secret, clock)))
                 .StatusCode.Should().Be(HttpStatusCode.OK);
         }

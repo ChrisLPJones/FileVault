@@ -194,6 +194,7 @@ namespace Backend
             builder.Services.AddSingleton<AccessTokenGate>();
             builder.Services.AddSingleton<SecurityEventLog>();
             builder.Services.AddSingleton<FailureThrottle>();
+            builder.Services.AddSingleton<RememberedBrowser>();
             builder.Services.AddSingleton<ShareZipLimiter>();
             builder.Services.AddSingleton<UserZipLimiter>();
             builder.Services.AddSingleton<UserCopyLimiter>();
@@ -273,6 +274,11 @@ namespace Backend
             app.Logger.LogInformation("FileVault mode: {Mode}", hostedOptions.ModeName);
             SignupRateLimit.Validate(app.Configuration, hostedOptions.IsHosted);
             RequestLimits.Validate(app.Configuration);
+            SignInDelays.Validate(app.Configuration);
+            foreach (var name in new[] { "signin-failures", "signin-known-failures", "2fa-failures", "2fa-known-failures" })
+                if (app.Configuration.GetSection($"RateLimiting:{name}").Exists())
+                    app.Logger.LogWarning("RateLimiting:{Name} is no longer used and is ignored: wrong passwords and codes at " +
+                        "sign-in now make the next try wait (SignInDelay). See docs/DEPLOYMENT.md.", name);
             TrashService.RetentionDays(app.Configuration);
             var diskSpace = app.Services.GetRequiredService<DiskSpace>();
             if (diskSpace.MaxPercent > 0)

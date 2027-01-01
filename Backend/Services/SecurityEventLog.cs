@@ -19,6 +19,8 @@ namespace Backend.Services
         AccessDenied,
         PasswordCheckFailed,
         AccountCreated,
+        LoginDelayed,
+        TwoFactorDelayed,
     }
 
     // One warning line per security event, for a log collector (Wazuh) to match:
@@ -43,6 +45,8 @@ namespace Backend.Services
             SecurityEvent.AccessDenied => "access_denied",
             SecurityEvent.PasswordCheckFailed => "password_check_failed",
             SecurityEvent.AccountCreated => "account_created",
+            SecurityEvent.LoginDelayed => "login_delayed",
+            SecurityEvent.TwoFactorDelayed => "2fa_delayed",
             _ => "unknown_event",
         };
 

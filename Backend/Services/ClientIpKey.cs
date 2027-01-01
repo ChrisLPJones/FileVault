@@ -9,11 +9,6 @@ public static class ClientIpKey
 {
     public const string Unknown = "unknown";
 
-    // True when the stored address text and the current address have the same key (so an IPv6
-    // client matches on its /64). A missing or unreadable address matches nothing.
-    public static bool SameClient(string? stored, IPAddress? current) =>
-        current != null && IPAddress.TryParse(stored, out var last) && From(last) == From(current);
-
     public static string From(IPAddress? address)
     {
         if (address == null)
@@ -35,8 +30,7 @@ public static class SignupRateLimit
     {
         // Every policy that reads RateLimiting:*, not just sign-ups
         List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "user-copy", "user-restore", "listing", "share-listing", "site", "email",
-            "signin-failures", "2fa-failures", "confirm-failures", "address-email",
-            "signin-known-failures", "2fa-known-failures"];
+            "confirm-failures", "address-email"];
         if (hosted)
             policies.Add("signup");
         // A queue may be empty (0); the wait in it has to be some time

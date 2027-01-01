@@ -236,10 +236,7 @@ memory, so a restart clears them.
 
 | Limit | Default | Settings (`RateLimiting:<name>:PermitLimit` / `:WindowSeconds`) |
 |---|---|---|
-| Wrong passwords for one email address at sign-in, whether or not it has an account. The right password of an account whose email isn't confirmed counts too | 50 per hour | `signin-failures` |
-| The same from the address the account last signed in from, counted apart for each account and address | 200 per hour | `signin-known-failures` |
-| Wrong two-factor codes at sign-in for one account | 20 per hour | `2fa-failures` |
-| The same from the address the account last signed in from | 50 per hour | `2fa-known-failures` |
+| Wrong passwords or two-factor codes in a row at sign-in | A growing wait, see "Wrong passwords and codes at sign-in" below | `SignInDelay:*` (not under `RateLimiting`) |
 | Wrong password (or authenticator code) while signed in, per account: change password or email, two-factor settings, delete account. Passwords and codes are counted separately | 10 per 15 minutes | `confirm-failures` |
 | Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up", email-change link or "someone tried to use your address"). Extra ones are silently not sent | 5 per hour | `address-email` |
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
@@ -254,12 +251,40 @@ memory, so a restart clears them.
 | Files and folders in one zip or copy, counting folder contents | 100,000 | `Limits:MaxItemsPerRequest` (not under `RateLimiting`) |
 | Files and folders one account holds, the recycle bin included. New folders, uploads and copies past it are refused (the starter folders of a new account are always created) | 200,000 | `Limits:MaxItemsPerAccount` (not under `RateLimiting`) |
 
-"The address the account last signed in from" is matched like the other per-address limits (an IPv6
-address on its /64), so someone guessing from elsewhere can't lock the owner out. It relies on the
-API seeing real client addresses (`BEHIND_HTTPS_PROXY=true`, section 1). If every visitor appears to
-come from the proxy's address, everyone gets the higher limits instead of the ordinary ones.
+**Wrong passwords and codes at sign-in.** After wrong attempts in a row, the next try has to wait.
+Nothing is locked for good.
 
-A new password clears the account's password counts. The code counts are cleared only by an emailed
+| Wrong attempts in a row | Wait before the next try |
+|---|---|
+| 1 to 4 | none |
+| 5 | 30 seconds |
+| 6, 7, 8, 9 | 1, 2, 4, 8 minutes |
+| 10 or more | 15 minutes |
+
+- Passwords are counted per email address typed, whether or not it has an account; codes are counted
+  per account, apart from passwords. The right password of an account whose email isn't confirmed
+  counts as a wrong one.
+- Tries during a wait are refused unchecked (429, "Too many attempts. Try again in X minutes.") and
+  don't lengthen it. A refused code doesn't use up one of the sign-in's 5 code tries. A sign-in waits
+  for its code for 5 minutes, so after a longer wait the password is asked for again.
+- A success clears that count, and so do 24 hours without a failure.
+- **Remembered browsers.** After a sign-in that gets all the way through, and after a password reset by
+  email link, the browser gets the cookie `fv_browser` (`HttpOnly`, `SameSite=Strict`, `/user`,
+  180 days, `Secure` like the refresh cookie). It gives that browser its own count of wrong passwords
+  for the account, with the same waits, so someone guessing from elsewhere can't make the owner wait.
+  It gets its own count of wrong codes only once a code has been entered in it (at sign-in, or when
+  turning two-factor on), and only until two-factor is turned off or set up again; otherwise its wrong
+  codes count against the account. It never replaces the password or the code. It survives logging
+  out, and holds up to 5 accounts. A password change or reset, a suspension and the "this wasn't me"
+  link in the email-change mail end what other browsers remembered; "sign out everywhere else" in
+  Settings does not. A master key rotation forgets every browser.
+- The settings are `SignInDelay:FreeAttempts` (4), `FirstSeconds` (30), `MaxSeconds` (900, at most
+  86400) and `ResetHours` (24, at least as long as `MaxSeconds`). The API refuses to start on
+  impossible values.
+- Upgrading: `RateLimiting:signin-failures`, `signin-known-failures`, `2fa-failures` and
+  `2fa-known-failures` are gone. A setting left over is ignored, with a warning at start-up.
+
+A new password clears the account's password counts, and the waits that go with them. The code counts are cleared only by an emailed
 reset or an administrator setting the password, not by changing it while signed in.
 
 The one-at-a-time share listing per visitor is by client address too: behind a proxy that doesn't
@@ -589,7 +614,7 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
 
 - Events: `login_failed`, `login_suspended`, `login_ok`, `2fa_failed` (a wrong code at sign-in, or from a
   signed-in session when turning two-factor on or off or making new recovery codes), `rate_limited`, `password_changed`,
-  `2fa_changed`, `share_denied`, `access_denied`, `password_check_failed` (a wrong current password
+  `2fa_changed`, `login_delayed`, `2fa_delayed`, `share_denied`, `access_denied`, `password_check_failed` (a wrong current password
   from a signed-in session, e.g. when changing the password or deleting the account), `account_created`.
   `user=unknown` means the typed account does not exist
   (the typed text is never logged); `user=-` means nobody is signed in. Passwords, codes, share tokens,
@@ -600,6 +625,10 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
   `user` is who asked. One line per request, however many items it names. The answer is the same as for
   an ID that doesn't exist, and nothing is logged for those, or for your own items that are gone or in
   the recycle bin. Public share links use `share_denied`.
+- `login_delayed` and `2fa_delayed`: a wrong password, or a wrong code at sign-in, started a wait
+  before the next try (the 5th in a row and each one after it). One line each time, after the
+  `login_failed` or `2fa_failed` line, with the same `user` and `ip`. A try refused during the wait
+  writes `rate_limited`.
 - `account_created`: an account was actually made. From sign-up, `user` is the new account and `ip` the
   visitor's; a taken address, a refused or a paused sign-up writes nothing. From an administrator
   (`POST /admin/users`), `user` is the new account and `ip` the administrator's.
@@ -648,7 +677,7 @@ certificate and the server being down. Check the frontend's address too: it is a
   endpoint sets its own caching
 - The frontend's nginx access log is off, so visitor IPs (including `X-Forwarded-For`) and share-link tokens in URLs are not written to the container log; only nginx errors are.
 - The refresh cookie is `HttpOnly`, `SameSite=Strict`, limited to `/user`, and `Secure` on HTTPS
-  (section 1)
+  (section 1); the remembered-browser cookie is set the same way (section 2)
 
 **Frontend** (nginx, `Frontend/nginx/`):
 

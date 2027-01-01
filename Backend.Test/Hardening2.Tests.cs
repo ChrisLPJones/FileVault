@@ -892,7 +892,6 @@ namespace Backend.Test
     public class PasswordGuessingTests : HardeningTestBase
     {
         private const string Wrong = "Wr0ngPassword";
-        private const string Home = "198.51.100.7";
         private const string Stranger = "203.0.113.9";
 
         private readonly WebApplicationFactory<Program> _app;
@@ -900,9 +899,9 @@ namespace Backend.Test
         private readonly CapturingLoggerProvider _logs = new();
 
         public PasswordGuessingTests(WebApplicationFactory<Program> factory)
-            : base(factory, ("RateLimiting:signin-failures:PermitLimit", "3"), ("RateLimiting:2fa-failures:PermitLimit", "3"),
-                ("RateLimiting:confirm-failures:PermitLimit", "3"), ("RateLimiting:signin-known-failures:PermitLimit", "4"),
-                ("RateLimiting:2fa-known-failures:PermitLimit", "4"), ("EmailChange:ResendCooldownSeconds", "0"))
+            // Three wrong passwords or codes, then a wait (SignInDelayTests covers the steps)
+            : base(factory, ("SignInDelay:FreeAttempts", "2"), ("SignInDelay:FirstSeconds", "900"),
+                ("RateLimiting:confirm-failures:PermitLimit", "3"), ("EmailChange:ResendCooldownSeconds", "0"))
         {
             _app = WithHost(builder =>
             {
@@ -936,59 +935,7 @@ namespace Backend.Test
             var locked = await SignInAsync($" {email.ToUpperInvariant()} ", Password);
 
             locked.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-            locked.Headers.RetryAfter!.Delta.Should().BeGreaterThan(TimeSpan.FromMinutes(50));
-        }
-
-        [Fact]
-        public async Task SignIn_OwnersLastAddress_IsNotLockedOut()
-        {
-            var (email, _) = await UserAsync();
-            (await SignInAsync(email, Password, Home)).StatusCode.Should().Be(HttpStatusCode.OK);
-            for (var i = 0; i < 3; i++)
-                await SignInAsync(email, Wrong);
-
-            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-            (await SignInAsync(email, Password, Home)).StatusCode.Should().Be(HttpStatusCode.OK);
-        }
-
-        [Fact]
-        public async Task SignIn_FromTheOwnersLastAddress_HasItsOwnHigherLimit()
-        {
-            var (email, _) = await UserAsync();
-            (await SignInAsync(email, Password, Home)).StatusCode.Should().Be(HttpStatusCode.OK);
-
-            for (var i = 0; i < 4; i++)
-                (await SignInAsync(email, Wrong, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-
-            (await SignInAsync(email, Password, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-            // Counted apart: others have their own count
-            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.OK);
-        }
-
-        [Fact]
-        public async Task SignIn_TheOwnersLastAddress_IsMatchedOnItsIpv6Subnet()
-        {
-            var (email, _) = await UserAsync();
-            (await SignInAsync(email, Password, "2001:db8:1:2::1")).StatusCode.Should().Be(HttpStatusCode.OK);
-            for (var i = 0; i < 3; i++)
-                await SignInAsync(email, Wrong);
-
-            (await SignInAsync(email, Password, "2001:db8:1:3::1")).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-            (await SignInAsync(email, Password, "2001:db8:1:2:aaaa::9")).StatusCode.Should().Be(HttpStatusCode.OK);
-        }
-
-        [Theory]
-        [InlineData(null)]
-        [InlineData("not an address")]
-        public async Task SignIn_WithNoUsableLastAddress_UsesTheOrdinaryLimit(string? stored)
-        {
-            var (email, _) = await UserAsync();
-            await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email",
-                ("@Ip", (object?)stored ?? DBNull.Value), ("@Email", email));
-            for (var i = 0; i < 3; i++)
-                await SignInAsync(email, Wrong);
-
-            (await SignInAsync(email, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            locked.Headers.RetryAfter!.Delta.Should().BeGreaterThan(TimeSpan.FromMinutes(14));
         }
 
         private static async Task<string> WithoutDateAsync(HttpResponseMessage response) =>
@@ -1074,11 +1021,10 @@ namespace Backend.Test
         }
 
         [Fact]
-        public async Task TwoFactorSignIn_LocksAfterTooManyWrongCodes_WithAHigherLimitFromTheOwnersAddress()
+        public async Task TwoFactorSignIn_WaitsAfterTooManyWrongCodes()
         {
             var (email, client) = await UserAsync();
             await EnableTwoFactorAsync(client);
-            await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email", ("@Ip", Home), ("@Email", email));
 
             for (var i = 0; i < 3; i++)
                 (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -1086,10 +1032,6 @@ namespace Backend.Test
             var locked = await WrongCodeAsync(email);
             locked.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             locked.Headers.RetryAfter.Should().NotBeNull();
-
-            for (var i = 0; i < 4; i++)
-                (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-            (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         }
 
         [Theory]
@@ -1149,17 +1091,11 @@ namespace Backend.Test
             }
             (await WrongCodeAsync(email)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             (await DisableAsync(client, Password)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-            // The owner's own address has its own count
-            await ExecuteSqlAsync("UPDATE Users SET LastLoginIp = @Ip WHERE Email = @Email", ("@Ip", Home), ("@Email", email));
-            for (var i = 0; i < 4; i++)
-                (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-            (await WrongCodeAsync(email, Home)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
 
             var change = await client.PostAsJsonAsync("/user/password", new { currentPassword = Password, newPassword = changed });
             change.StatusCode.Should().Be(HttpStatusCode.OK, await change.Content.ReadAsStringAsync());
 
             (await WrongCodeAsync(email, password: changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
-            (await WrongCodeAsync(email, Home, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
             var fresh = await LogInFreshAsync(change);
             (await DisableAsync(fresh, changed)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         }
@@ -1479,12 +1415,8 @@ namespace Backend.Test
         [InlineData("share-zip")]
         [InlineData("site")]
         [InlineData("email")]
-        [InlineData("signin-failures")]
-        [InlineData("2fa-failures")]
         [InlineData("confirm-failures")]
         [InlineData("address-email")]
-        [InlineData("signin-known-failures")]
-        [InlineData("2fa-known-failures")]
         [InlineData("user-zip")]
         [InlineData("user-copy")]
         [InlineData("user-restore")]

@@ -190,6 +190,20 @@ public partial class DatabaseServices
 
 
 
+    // The account of a challenge that can still be tried, without using up one of its tries
+    public async Task<string?> GetLoginChallengeUserAsync(string tokenHash, int maxAttempts)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        await using var command = new SqlCommand(@"
+            SELECT UserId FROM LoginChallenges
+            WHERE TokenHash = @TokenHash AND UsedAt IS NULL AND ExpiresAt > SYSUTCDATETIME() AND Attempts < @MaxAttempts", connection);
+        AddTokenHash(command, tokenHash);
+        command.Parameters.AddWithValue("@MaxAttempts", maxAttempts);
+        return await command.ExecuteScalarAsync() is Guid id ? id.ToString() : null;
+    }
+
     // Count an attempt against a challenge. Returns the user ID if the challenge is unused,
     // unexpired and still had attempts left; null otherwise. Atomic, so parallel guesses
     // can't get past the limit.
