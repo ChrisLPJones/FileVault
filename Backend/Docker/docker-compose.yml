@@ -11,7 +11,8 @@ services:
       MSSQL_SA_PASSWORD: *sa-password
       ACCEPT_EULA: "Y"
     ports:
-      - "1433:1433"
+      # This machine only: nothing on the network needs the development database
+      - "127.0.0.1:1433:1433"
     volumes:
       - sql_data:/var/opt/mssql
     # Healthy only once logins work AND SecureVaultDb (if it exists) has finished
