@@ -1,6 +1,7 @@
 using Backend.Models;
 using Backend.Services;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using System.Text.Json;
@@ -56,6 +57,8 @@ namespace Backend.Routes
         public static void MapFileRoutes(this IEndpointRouteBuilder app)
         {
             var idList = IdListLimit.For(app);
+            var uploadLimit = new RequestSizeLimitAttribute(
+                RequestLimits.MaxUploadRequestBytes(app.ServiceProvider.GetRequiredService<IConfiguration>()));
 
             // Uploads a file and stores metadata in the database
             app.MapPost("/upload", async (
@@ -96,7 +99,7 @@ namespace Backend.Routes
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(413)
                 .Produces<ErrorResponse>(507)
-                .WithMetadata(new MultipartUploadMetadata()).RequireAuthorization()
+                .WithMetadata(new MultipartUploadMetadata(), uploadLimit).RequireAuthorization()
                 .LogsOtherAccountIds(OwnedKind.Item,
                     // Only a form that was read: one that was too large can't be read again
                     c => [c.HttpContext.Features.Get<IFormFeature>()?.Form?["parentId"].FirstOrDefault()]);
@@ -127,11 +130,13 @@ namespace Backend.Routes
                 HttpContext http,
                 ClaimsPrincipal user,
                 ListingSlots slots,
+                IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json,
                 DatabaseServices db) =>
             {
                 if (await Throttling.HoldSlotAsync(http, slots, user.GetUserId(), SecurityEventLog.EmailClaim(user), ListingBusy) is { } busy)
                     return busy;
-                return Results.Ok(await db.GetFilesFromDb(user.GetUserId()));
+                var listing = await db.GetFilesJsonAsync(user.GetUserId(), json.Value.SerializerOptions);
+                return Results.Stream(listing, "application/json; charset=utf-8");
             })
                 .WithTags("Files")
                 .WithSummary("List every file and folder the user owns")

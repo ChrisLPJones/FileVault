@@ -577,14 +577,16 @@ namespace Backend.Test
         [Fact]
         public async Task UnexpectedError_ReturnsJson500_WithCorsHeaders()
         {
-            var (_, token, _) = await NewUserSessionAsync();
-
-            // Same app, but the database is unreachable
+            // Same app, but the database is unreachable. Sign-in has no access token to check first
+            // (that check answers 503, see DatabaseFailureTests), so this one is an unexpected error
             var brokenDb = WithSettings(("ConnectionStrings:DefaultConnection",
                 "Server=127.0.0.1,1;Database=SecureVaultDb;User Id=sa;Password=x;Connect Timeout=1;TrustServerCertificate=True"));
             var client = NewClient(brokenDb);
 
-            var request = Authed(HttpMethod.Get, "/user/info", token);
+            var request = new HttpRequestMessage(HttpMethod.Post, "/user/login")
+            {
+                Content = JsonContent.Create(new { email = NewEmail(), password = Password })
+            };
             request.Headers.Add("Origin", "http://localhost:5173");
             var response = await client.SendAsync(request);
 

@@ -47,7 +47,7 @@ public abstract class QueuedSlots : IDisposable
     }
 }
 
-// The full file list and recycle bin, together, per account: each holds every item in memory
+// The full file list and recycle bin, together, per account: each reads every item
 public sealed class ListingSlots(IConfiguration config) : QueuedSlots(config, "listing", 2, 8);
 
 // A shared folder's page, per share link

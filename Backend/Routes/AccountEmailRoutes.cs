@@ -106,11 +106,11 @@ namespace Backend.Routes
                 var promoted = await db.ConfirmEmailAsync(use.UserId, distrustPasswordIfPromoted: true);
                 if (promoted)
                     await db.RevokeAllRefreshTokensAsync(use.UserId);
-                return Results.Ok(new { success = "Email address confirmed", passwordReset = promoted });
+                return Results.Ok(new VerifyEmailResponse("Email address confirmed", promoted));
             })
                 .WithTags("Account")
                 .WithSummary("Confirm the email address with the token from a verification email")
-                .Produces<SuccessResponse>()
+                .Produces<VerifyEmailResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(429).RequireRateLimiting("auth");
 

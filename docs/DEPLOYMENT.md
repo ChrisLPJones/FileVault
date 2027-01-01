@@ -49,9 +49,10 @@ Compose 2.24 or later, two hostnames on one registrable domain (for example `fil
 
 Changing `API_URL` later needs no new image: edit `.env` and run `docker compose up -d`.
 
-**Releasing (maintainers).** Push a tag like `v1.2.3` to the repository. CI runs all checks and then
-publishes the three images tagged `1.2.3` and `latest`; a pre-release tag such as `v1.2.3-rc.1`
-publishes only `1.2.3-rc.1`. After the first release, set each package public if you want servers to
+**Releasing (maintainers).** Push a tag like `v1.2.3`, on a commit that is on `master`, to the
+repository. CI runs all checks, builds and pushes the three images under a `sha-<commit>` tag, and only
+when all three are there tags them `1.2.3` and `latest`; a pre-release tag such as `v1.2.3-rc.1`
+gets only `1.2.3-rc.1`. A tag on a commit that is not on `master` publishes nothing. After the first release, set each package public if you want servers to
 pull without a login.
 
 The source stack (`docker-compose.yml` in the repository) builds the same images locally. After
@@ -106,9 +107,25 @@ browser request from another site: its `Origin` must be `FRONTEND_URL`, or the a
 was sent to (app and API served together). If you serve both from one address, keep `FRONTEND_URL`
 set to it, or have the proxy pass the `Host` header through (as the examples below do).
 
-(The settings behind it are `ForwardedHeaders__Enabled` and `Jwt__SecureRefreshCookie`. To trust
-only specific proxy addresses, set `ForwardedHeaders__KnownProxies__0=10.0.0.5` and so on. With no
-address listed, the headers are accepted from **any** sender.)
+(The settings behind it are `ForwardedHeaders__Enabled` and `Jwt__SecureRefreshCookie`.)
+
+**Name your proxy.** With no proxy address listed, the `X-Forwarded-*` headers are accepted from
+**any** sender. Set `TRUSTED_PROXY` in `.env` to the one IP address the proxy's requests reach the API
+from (the compose files pass it on as `ForwardedHeaders__KnownProxies__0`; more addresses go in
+`__1` and so on, in a `docker-compose.override.yml`). For a proxy or `cloudflared` running on the same
+host, the API container sees the Docker network's gateway, not `127.0.0.1`:
+
+```bash
+docker network inspect filevault_default --format '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+The gateway can change if the network is removed and made again (`docker compose down`): check it
+afterwards. A wrong address means the headers are ignored, so every visitor appears to have the
+proxy's address. Anything that isn't an IP address stops the API at start.
+
+**Sign-in across tabs needs HTTPS.** Browsers offer the Web Locks the app uses to keep two tabs from
+renewing the session at the same moment only on HTTPS (or `localhost`). Over plain HTTP on a LAN,
+such a race relies on the single retry alone.
 
 ### Caddy
 
@@ -140,6 +157,8 @@ server {
     ssl_certificate     /etc/letsencrypt/live/files.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/files.example.com/privkey.pem;
 
+    access_log off;
+
     location / {
         proxy_pass http://127.0.0.1:5173;
         proxy_set_header Host $host;
@@ -155,6 +174,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/api.files.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/api.files.example.com/privkey.pem;
 
+    access_log off;                 # addresses and share-link tokens stay out of the log
     client_max_body_size 110m;      # uploads; the API enforces its own limit
     proxy_request_buffering off;    # stream uploads straight through
 
@@ -192,6 +212,7 @@ without the first four.
 | `FILEVAULT_VERSION` | Server compose file only (`deploy/docker-compose.yml`): the image version to run (default `latest`); pin it, e.g. `1.0.0` |
 | `API_PORT`, `FRONTEND_PORT` | Server compose file only: loopback ports for the API and frontend (3000 and 5173) |
 | `BEHIND_HTTPS_PROXY` | `true` behind an HTTPS reverse proxy (section 1) |
+| `TRUSTED_PROXY` | Optional, with the above: the proxy's IP address as the API sees it; forwarded headers are accepted from it only (section 1) |
 | `SWAGGER_ENABLED` | `true` to serve the API docs (section 5). Off by default |
 | `FILEVAULT_MODE` | Optional: `self-hosted` (default) or `hosted` (section 9). Anything else stops the API starting |
 | `HOSTED_CONTACT_EMAIL` | Optional, hosted mode only: the address users are told to email to ask for a permanent account |
@@ -248,6 +269,10 @@ Sign-up, sign-in and changing the email address answer the same whether or not a
 has an account: its owner is told by email instead. With no mail server (self-hosted without
 `SMTP_HOST`) those notices only appear in the API's log, so the owner won't see them.
 
+**Request size.** A request body may be 1 MB. Only single-file uploads (`Storage:MaxUploadBytes` plus
+1 MB), upload chunks (9 MB), profile pictures (3 MB) and the routes that take a list of IDs (above) may
+be larger. A larger body is answered with 413.
+
 **Database login.** The API does not connect as `sa`. On every `docker compose up` the `db-init`
 container, which does have the `sa` password, runs `init.sql` and then `Backend/Docker/db/app-login.sql`,
 which creates (or updates) the login `filevault_app` with the password from `MSSQL_APP_PASSWORD`. That login
@@ -278,9 +303,9 @@ login is harmless.
 take the drive holding `StorageRoot` past `STORAGE_MAX_DISK_USE_PERCENT` (`Storage:MaxDiskUsePercent`)
 of its size, so a full disk can't stop writes or take down SQL Server if it shares the disk. It
 applies in both modes and to every account, administrators included. The check counts the drive's
-used space, the bytes of chunked uploads still in progress (all accounts) and the new file; copying
-files writes nothing and is not checked. It is soft: several single-request uploads (at most 100 MB
-each) arriving at once can overshoot slightly. If the drive can't be read the upload is allowed and
+used space (chunks of uploads in progress included) and the new data: uploads, copies, upload chunks
+and profile pictures are refused past the limit, and thumbnails are not made until there is room. It
+is soft: several writes arriving at once can overshoot slightly. If the drive can't be read the upload is allowed and
 a warning is logged. The Admin page's Disk tile shows the limit, and "Uploads are paused" while the
 drive is over it. In Docker the percentage is of the drive behind the `filevault_file_storage`
 volume (normally the one holding `/var/lib/docker`, shared with the database volume); if Docker's
@@ -299,7 +324,8 @@ other email links); the old address stays the login until then. No database chan
 `Auth__UserStateCacheSeconds` (default 30) is how long the API caches each user's sign-in state when
 checking access tokens. When an administrator sets a user's password or suspends an account, that user's current access
 token stops working immediately; changes made on another API instance or directly in the database can take up
-to this many seconds.
+to this many seconds. Running more than one API instance also needs their clocks in step (NTP):
+the time a token was issued and the time a password was changed are taken from the API's clock.
 
 Keep the master key somewhere other than the server too, such as a password manager.
 
@@ -561,7 +587,8 @@ The API writes one warning line to stdout (`docker logs`) for each security even
 warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=jo@example.com ip=203.0.113.7
 ```
 
-- Events: `login_failed`, `login_suspended`, `login_ok`, `2fa_failed`, `rate_limited`, `password_changed`,
+- Events: `login_failed`, `login_suspended`, `login_ok`, `2fa_failed` (a wrong code at sign-in, or from a
+  signed-in session when turning two-factor on or off or making new recovery codes), `rate_limited`, `password_changed`,
   `2fa_changed`, `share_denied`, `access_denied`, `password_check_failed` (a wrong current password
   from a signed-in session, e.g. when changing the password or deleting the account), `account_created`.
   `user=unknown` means the typed account does not exist
@@ -594,6 +621,19 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
   container log rotates at 3 x 10 MB, so the collector must keep up.
 - The lines hold email addresses and IP addresses (personal data) and survive account deletion: set the
   SIEM's retention to match the privacy page ("a limited time").
+
+## 5c. Health and uptime
+
+`GET /health` on the API needs no sign-in. It answers 200 when the API can query its database and
+503 when it can't, and says nothing else. The answer is reused for 5 seconds, so calling it often
+costs the database nothing. (`/ping` only says the API process is answering.)
+
+Both compose files use it as the `api` container's health check (`docker compose ps` shows `healthy`
+or `unhealthy`). Docker does not restart an unhealthy container and does not tell anyone, so also point
+an uptime monitor **outside the server** (for example UptimeRobot or healthchecks-style services, or a
+cron job on another machine) at `https://api.files.example.com/health`, every few minutes, alerting on
+anything but 200 after two failures in a row. That also catches the proxy, the tunnel, DNS, the
+certificate and the server being down. Check the frontend's address too: it is a separate container.
 
 ## 6. Security headers
 
@@ -809,7 +849,7 @@ The job runs with the hourly storage cleanup. These settings go in `appsettings.
 | `Hosted:MaxRemovalsPerDay` | 200 | Most accounts removed in any 24 hours (a safety brake; counted per API process) |
 | `Hosted:DefaultQuotaBytes` | unset | Default quota for accounts that are not permanent or administrators. Unset (or 0) means the same as `Storage:DefaultQuotaBytes` (1 GB). Permanent accounts and administrators always use `Storage:DefaultQuotaBytes`; a quota set on a user always wins |
 | `RateLimiting:signup:PermitLimit`, `RateLimiting:signup:WindowSeconds` | 5, 3600 | Sign-ups per IP address per window (5 per hour). Self-hosted installs keep using the login limit (`RateLimiting:auth:*`, 10 per minute) for sign-ups. Must be above 0: `0` does not turn the limit off, the API refuses to start |
-| `Hosted:MaxSignupsPerHour`, `Hosted:MaxSignupsPerDay` | 0, 0 | Site-wide limit on new accounts in the last hour / day; 0 = off. Over the limit, sign-up returns 429 "New sign-ups are paused". Accounts an administrator creates are never limited |
+| `Hosted:MaxSignupsPerHour`, `Hosted:MaxSignupsPerDay` | 0, 0 | Site-wide limit on new accounts in the last hour / day; 0 = off. Over the limit, sign-up returns 429 "New sign-ups are paused". Accounts an administrator creates are never limited and don't count towards these |
 
 **Sign-up limits and your proxy.** The per-IP limit uses the client's address, which behind a
 reverse proxy is correct only with `BEHIND_HTTPS_PROXY=true` (section 1). Without it every visitor
@@ -846,6 +886,9 @@ install that ran publicly without SMTP is switched to hosted, the old links expi
 
 An existing hosted install without SMTP stops at the next start with a message naming `SMTP_HOST` and
 `SMTP_FROM` until they are set.
+
+The upgrade adds `Users.CreatedByAdmin` (both modes; accounts made before it count as sign-ups for
+the site-wide limits, which only look at the last day).
 
 The upgrade adds the `Users.LastActiveAt`, `Users.InactivityWarnedAt` and
 `Users.HostedNoticeDismissedAt` columns, even if you stay self-hosted; re-running `init.sql`

@@ -28,9 +28,11 @@ public class FileEncryption
 
     private readonly byte[] _masterKey;
 
-    public FileEncryption(IConfiguration config) : this(ParseMasterKey(config["Encryption:MasterKey"])
-        ?? throw new InvalidOperationException("Encryption:MasterKey must be a base64-encoded 32-byte key."))
+    public FileEncryption(IConfiguration config)
     {
+        // Kept as parsed, so there is no second copy of the key left in memory
+        _masterKey = ParseMasterKey(config["Encryption:MasterKey"])
+            ?? throw new InvalidOperationException("Encryption:MasterKey must be a base64-encoded 32-byte key.");
     }
 
     // For the master key rotation command, which holds the old and the new key at once

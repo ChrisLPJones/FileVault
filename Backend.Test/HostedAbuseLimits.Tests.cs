@@ -171,6 +171,48 @@ namespace Backend.Test
                 });
             });
 
+        // --- Disk limit on profile pictures, thumbnails and re-sent chunks ---
+
+        private static ByteArrayContent Octets(byte[] bytes) =>
+            new(bytes) { Headers = { ContentType = new MediaTypeHeaderValue("application/octet-stream") } };
+
+        [Fact]
+        public async Task DiskLimit_AppliesToProfilePicturesAndThumbnails()
+        {
+            var disk = new FakeDiskSpace(80);
+            var api = WithDisk(disk);
+            var client = await NewUserAsync(api);
+            using var bitmap = new SkiaSharp.SKBitmap(8, 8);
+            var png = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100).ToArray();
+            var id = await TestAccounts.UploadAsync(client, "pic.png", png, "image/png");
+            MultipartFormDataContent Avatar() => new() { { new ByteArrayContent(png), "avatar", "me.png" } };
+            disk.SetUsed(disk.Total!.Value);
+
+            var refused = await client.PutAsync("/user/avatar", Avatar());
+            refused.StatusCode.Should().Be(HttpStatusCode.InsufficientStorage);
+            (await client.GetAsync($"/files/{id}/thumbnail")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+            disk.SetUsed(0);
+            (await client.PutAsync("/user/avatar", Avatar())).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await client.GetAsync($"/files/{id}/thumbnail")).StatusCode
+                .Should().Be(HttpStatusCode.OK, "nothing was recorded while the drive was full");
+        }
+
+        [Fact]
+        public async Task DiskLimit_AChunkSentAgain_IsNotCountedTwice()
+        {
+            var disk = new FakeDiskSpace(80, total: 10_000, used: 0); // the limit is 8000 bytes
+            var client = await NewUserAsync(WithDisk(disk));
+            var started = await client.PostAsJsonAsync("/uploads", new { name = "again.bin", size = 1000 });
+            var id = (await ReadJsonAsync(started)).GetProperty("uploadId").GetString();
+            (await client.PutAsync($"/uploads/{id}/chunks/0", Octets(new byte[1000]))).StatusCode.Should().Be(HttpStatusCode.OK);
+            disk.SetUsed(7500); // the chunk is part of what is in use; another 1000 bytes would not fit
+
+            var again = await client.PutAsync($"/uploads/{id}/chunks/0", Octets(new byte[1000]));
+
+            again.StatusCode.Should().Be(HttpStatusCode.OK, await again.Content.ReadAsStringAsync());
+        }
+
         private static async Task<long> QuotaAsync(HttpClient client) =>
             (await ReadJsonAsync(await client.GetAsync("/user/usage"))).GetProperty("quota").GetInt64();
 
@@ -680,6 +722,21 @@ namespace Backend.Test
         }
 
         // --- Sign-up: site-wide limits ---
+
+        [Fact]
+        public async Task HourlyLimit_DoesNotCountAccountsAnAdministratorCreated()
+        {
+            var api = Api(settings: [("App:Mode", "hosted"), ("Hosted:MaxSignupsPerHour", "2")]);
+            var admin = await TestAccounts.CreateAsync(api, "first");
+            for (var i = 0; i < 3; i++)
+                (await admin.Client.PostAsJsonAsync("/admin/users",
+                    new { firstName = "By", lastName = "Admin", email = NewEmail(), password = TestAccounts.Password }))
+                    .StatusCode.Should().Be(HttpStatusCode.OK);
+            var client = api.CreateClient();
+
+            (await RegisterAsync(client, NewEmail())).StatusCode.Should().Be(HttpStatusCode.OK, "one sign-up so far");
+            (await RegisterAsync(client, NewEmail())).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        }
 
         [Fact]
         public async Task Signups_AreNotLimitedSiteWide_ByDefault()

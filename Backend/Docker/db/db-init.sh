@@ -9,9 +9,18 @@ case "$FV_APP_PASSWORD" in
   ""|*[\'\"\;\$\ ]*) echo "MSSQL_APP_PASSWORD must not be empty or contain quotes, semicolons, dollar signs or spaces" >&2; exit 1;;
 esac
 for i in 1 2 3 4 5 6 7 8 9 10; do
-  /opt/mssql-tools18/bin/sqlcmd -C -S "${FV_DB_HOST:-sqlserver}" -U sa -b -i /db/init.sql \
-    && /opt/mssql-tools18/bin/sqlcmd -C -S "${FV_DB_HOST:-sqlserver}" -U sa -b -i /db/app-login.sql -v FV_APP_LOGIN=filevault_app \
-    && exit 0
+  if /opt/mssql-tools18/bin/sqlcmd -C -S "${FV_DB_HOST:-sqlserver}" -U sa -b -i /db/init.sql; then
+    output=$(/opt/mssql-tools18/bin/sqlcmd -C -S "${FV_DB_HOST:-sqlserver}" -U sa -b -i /db/app-login.sql -v FV_APP_LOGIN=filevault_app 2>&1)
+    status=$?
+    printf '%s\n' "$output"
+    [ "$status" -eq 0 ] && exit 0
+    # Retrying can't help with a password SQL Server refuses
+    case "$output" in
+      *"Password validation failed"*)
+        echo "database setup failed: MSSQL_APP_PASSWORD doesn't meet SQL Server's password policy (8+ characters, three of: upper, lower, digit, symbol)" >&2
+        exit 1;;
+    esac
+  fi
   echo "database setup failed (attempt $i/10), retrying in 3s"
   sleep 3
 done

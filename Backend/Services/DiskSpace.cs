@@ -79,9 +79,7 @@ public class DiskSpace
     // Returns a 507 result if storing `incoming` more bytes would take the drive past the cap.
     // Chunk writes pass the chunk length; completing an upload passes its size (assembly briefly needs
     // about that much on top of the chunks already on disk).
-    public Task<HttpReturnResult?> CheckAsync(long incoming) => Task.FromResult(Check(incoming));
-
-    private HttpReturnResult? Check(long incoming)
+    public HttpReturnResult? Check(long incoming)
     {
         if (MaxPercent == 0)
             return null;

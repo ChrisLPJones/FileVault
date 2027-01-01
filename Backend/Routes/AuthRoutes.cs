@@ -1,5 +1,6 @@
 using Backend.Models;
 using Backend.Services;
+using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using System.Text.Json;
 
@@ -394,7 +395,8 @@ namespace Backend.Routes
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
                 .Produces<ErrorResponse>(413)
-                .WithMetadata(new MultipartUploadMetadata("avatar", "PNG, JPEG or WebP image, up to 2 MB", IncludeParentId: false)).RequireAuthorization();
+                .WithMetadata(new MultipartUploadMetadata("avatar", "PNG, JPEG or WebP image, up to 2 MB", IncludeParentId: false),
+                    new RequestSizeLimitAttribute(AvatarService.MaxBytes + RequestLimits.DefaultBodyBytes)).RequireAuthorization();
 
             // Returns the profile picture
             app.MapGet("/user/avatar", async (
@@ -413,7 +415,7 @@ namespace Backend.Routes
             })
                 .WithTags("Account")
                 .WithSummary("Get the profile picture")
-                .Produces(200, contentType: "image/png")
+                .Produces(200, contentType: "image/png", additionalContentTypes: ["image/jpeg", "image/webp"])
                 .Produces<ErrorResponse>(404).RequireAuthorization();
 
             // Removes the profile picture

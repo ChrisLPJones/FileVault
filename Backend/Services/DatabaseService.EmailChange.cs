@@ -171,7 +171,7 @@ public partial class DatabaseServices
         command.Parameters.AddWithValue("@UserId", userId);
         command.Parameters.AddWithValue("@Change", AccountEmailService.ChangePurpose);
         command.Parameters.AddWithValue("@Cancel", AccountEmailService.CancelChangePurpose);
-        command.Parameters.AddWithValue("@Now", DateTime.UtcNow);
+        command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
         await command.ExecuteNonQueryAsync();
 
         await transaction.CommitAsync();

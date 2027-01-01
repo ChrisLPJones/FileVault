@@ -142,7 +142,12 @@ namespace Backend.Routes
                 var userId = user.GetUserId();
                 var codes = await twoFactor.EnableAsync(userId, request?.Code);
                 if (codes == null)
+                {
+                    // Logged when a setup was waiting for its code, not when there was nothing to turn on
+                    if (await db.GetTwoFactorStateAsync(userId) is { Enabled: false, ProtectedSecret: not null })
+                        securityLog.Log(SecurityEvent.TwoFactorFailed, http, SecurityEventLog.EmailClaim(user));
                     return Results.BadRequest(new { error = "That code isn't valid. Check the time on your device and try again." });
+                }
 
                 // Without a refresh cookie we can't tell which session is this one, so all are signed out
                 var current = await auth.CurrentSessionIdAsync(db, http);

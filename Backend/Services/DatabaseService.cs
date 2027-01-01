@@ -1,5 +1,7 @@
 using Backend.Models;
 using Microsoft.Data.SqlClient;
+using System.IO.Compression;
+using System.Text.Json;
 
 namespace Backend.Services;
 
@@ -18,21 +20,6 @@ public partial class DatabaseServices
             ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not set.");
         _logger = logger;
     }
-
-
-
-
-    // Check if the database connection can be opened successfully
-    public async Task CheckConnection()
-    {
-        using (SqlConnection connection = new SqlConnection(_connectionString))
-        {
-            await connection.OpenAsync();
-        }
-    }
-
-
-
 
     // Add a new file record to the database with filename, guid, and user ID
     public async Task AddFile(
@@ -456,7 +443,36 @@ public partial class DatabaseServices
     private async Task<List<FileModel>> GetFilesFromDbOnceAsync(string userId)
     {
         var filesList = new List<FileModel>();
+        await ReadFilesAsync(userId, filesList.Add);
+        return filesList;
+    }
 
+    // The same listing as JSON, ready to be sent. Each row is serialised as it is read and kept
+    // compressed, so an account near the item limit doesn't hold an object for every item, or the
+    // whole text. All of it is read before this returns: a slow client then keeps no database locks,
+    // and a deadlock can still be retried.
+    public Task<Stream> GetFilesJsonAsync(string userId, JsonSerializerOptions options) =>
+        RetryOnDeadlockAsync<Stream>(async () =>
+        {
+            var compressed = new MemoryStream();
+            await using (var gzip = new GZipStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+            await using (var json = new Utf8JsonWriter(gzip, new JsonWriterOptions { Encoder = options.Encoder }))
+            {
+                json.WriteStartArray();
+                await ReadFilesAsync(userId, file =>
+                {
+                    JsonSerializer.Serialize(json, file, options);
+                    if (json.BytesPending > 16 * 1024)
+                        json.Flush();
+                });
+                json.WriteEndArray();
+            }
+            compressed.Position = 0;
+            return new GZipStream(compressed, CompressionMode.Decompress);
+        });
+
+    private async Task ReadFilesAsync(string userId, Action<FileModel> add)
+    {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
@@ -469,7 +485,7 @@ public partial class DatabaseServices
 
         while (await reader.ReadAsync())
         {
-            filesList.Add(new FileModel
+            add(new FileModel
             {
                 _id = (string)reader["GUID"],
                 Name = (string)reader["FileName"],
@@ -483,8 +499,6 @@ public partial class DatabaseServices
                 LastOpenedAt = reader["LastOpenedAt"] is DateTime opened ? DateTime.SpecifyKind(opened, DateTimeKind.Utc) : null
             });
         }
-
-        return filesList;
     }
 
 
@@ -523,7 +537,7 @@ public partial class DatabaseServices
             return false;
         await using var count = new SqlCommand(@"
             SELECT COUNT(CASE WHEN CreatedAt >= DATEADD(hour, -1, GETUTCDATE()) THEN 1 END), COUNT(*)
-            FROM Users WHERE CreatedAt >= DATEADD(day, -1, GETUTCDATE())", connection, transaction);
+            FROM Users WHERE CreatedAt >= DATEADD(day, -1, GETUTCDATE()) AND CreatedByAdmin = 0", connection, transaction);
         await using var counts = await count.ExecuteReaderAsync();
         await counts.ReadAsync();
         return (maxPerHour > 0 && counts.GetInt32(0) >= maxPerHour) || (maxPerDay > 0 && counts.GetInt32(1) >= maxPerDay);
@@ -903,7 +917,6 @@ public partial class DatabaseServices
 
 
 
-    // 
     // Record a successful login (a session was issued) and the address it came from
     public Task UpdateUserLastLogin(string userId, string? ipAddress) =>
         RetryOnDeadlockAsync(() => UpdateUserLastLoginOnceAsync(userId, ipAddress));
@@ -963,7 +976,7 @@ public partial class DatabaseServices
             DELETE RefreshTokens FROM RefreshTokens WITH (INDEX (IX_RefreshTokens_UserId)) WHERE UserId = @UserId AND ExpiresAt < SYSUTCDATETIME();
             INSERT INTO RefreshTokens (UserId, SessionId, TokenHash, ExpiresAt)
             SELECT @UserId, @SessionId, @TokenHash, @ExpiresAt
-            WHERE EXISTS (SELECT 1 FROM Users WHERE Id = @UserId AND SuspendedAt IS NULL);
+            WHERE EXISTS (SELECT 1 FROM Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId AND SuspendedAt IS NULL);
             DECLARE @Stored INT = @@ROWCOUNT;
             DELETE Sessions FROM Sessions WITH (INDEX (IX_Sessions_UserId)) WHERE UserId = @UserId
                 AND NOT EXISTS (SELECT 1 FROM RefreshTokens r WITH (FORCESEEK, INDEX (IX_RefreshTokens_SessionId)) WHERE r.SessionId = Sessions.Id);
@@ -984,9 +997,10 @@ public partial class DatabaseServices
     // SessionId is null for tokens from before sessions existed. Replaced is true if the token was
     // rotated (a newer token exists in its session), as opposed to revoked by logging out or signing
     // the session out. UserTokensValidAfter is read under the user's row lock (see below).
-    // Stored is true when the replacement token was stored in the same transaction as the consume.
+    // Stored is true when the replacement token was stored in the same transaction as the consume, and
+    // User is then the account, read under the same lock, so nothing more has to be read to answer.
     public record RefreshTokenUse(string UserId, bool Valid, TimeSpan? SinceRevoked, Guid? SessionId = null, bool Replaced = false,
-        DateTime? UserTokensValidAfter = null, bool Stored = false);
+        DateTime? UserTokensValidAfter = null, bool Stored = false, UserModel? User = null);
 
     // Rotate a refresh token: revoke the old one so it can only be used once and store its replacement
     // in the same transaction, so no request can see "revoked, no newer token". Returns null if the
@@ -1023,8 +1037,9 @@ public partial class DatabaseServices
 
         DateTime? tokensValidAfter;
         bool suspended;
+        UserModel user;
         await using (var lockUser = new SqlCommand(
-            "SELECT TokensValidAfter, SuspendedAt FROM Users WITH (UPDLOCK, ROWLOCK) WHERE Id = @UserId", connection, transaction))
+            "SELECT TokensValidAfter, SuspendedAt, FirstName, LastName, Email FROM Users WITH (UPDLOCK, ROWLOCK) WHERE Id = @UserId", connection, transaction))
         {
             lockUser.Parameters.AddWithValue("@UserId", userId);
             await using var reader = await lockUser.ExecuteReaderAsync();
@@ -1036,6 +1051,7 @@ public partial class DatabaseServices
             }
             tokensValidAfter = reader.IsDBNull(0) ? null : reader.GetDateTime(0);
             suspended = !reader.IsDBNull(1);
+            user = new UserModel { Id = userId, FirstName = reader.GetString(2), LastName = reader.GetString(3), Email = reader.GetString(4) };
         }
 
         bool consumed;
@@ -1099,7 +1115,7 @@ public partial class DatabaseServices
                 await store.ExecuteNonQueryAsync();
             }
             await transaction.CommitAsync();
-            return new RefreshTokenUse(userId.ToString(), true, null, sessionId, false, tokensValidAfter, true);
+            return new RefreshTokenUse(userId.ToString(), true, null, sessionId, false, tokensValidAfter, true, user);
         }
 
         // Not active: either already used/revoked (the user's lock means any rotation that was in

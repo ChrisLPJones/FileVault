@@ -35,9 +35,9 @@ public partial class DatabaseServices
         try
         {
             await using var insert = new SqlCommand(@"
-                INSERT INTO Users (FirstName, LastName, Email, PasswordHash, IsAdmin, IsPermanent, StorageQuota, EmailVerified)
+                INSERT INTO Users (FirstName, LastName, Email, PasswordHash, IsAdmin, IsPermanent, StorageQuota, EmailVerified, CreatedByAdmin)
                 OUTPUT inserted.Id
-                VALUES (@FirstName, @LastName, @Email, @PasswordHash, @IsAdmin, @IsPermanent, @Quota, 1)", connection, transaction);
+                VALUES (@FirstName, @LastName, @Email, @PasswordHash, @IsAdmin, @IsPermanent, @Quota, 1, 1)", connection, transaction);
             insert.Parameters.AddWithValue("@FirstName", user.FirstName.Trim());
             insert.Parameters.AddWithValue("@LastName", user.LastName.Trim());
             insert.Parameters.AddWithValue("@Email", email);
@@ -86,7 +86,7 @@ public partial class DatabaseServices
             WHERE UserId = @UserId AND Purpose = @ResetPurpose AND UsedAt IS NULL;
             SELECT 1;", connection, transaction);
         command.Parameters.AddWithValue("@PasswordHash", passwordHash);
-        command.Parameters.AddWithValue("@Now", DateTime.UtcNow);
+        command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
         command.Parameters.AddWithValue("@UserId", userId);
         command.Parameters.AddWithValue("@RefuseAdmin", refuseAdmin);
         command.Parameters.AddWithValue("@ResetPurpose", AccountEmailService.ResetPurpose);
@@ -189,7 +189,7 @@ public partial class DatabaseServices
                 UPDATE AccountTokens SET UsedAt = SYSUTCDATETIME()
                 FROM AccountTokens WITH (INDEX (IX_AccountTokens_UserId))
                 WHERE UserId = @UserId AND Purpose = @ResetPurpose AND UsedAt IS NULL;", connection, transaction);
-            command.Parameters.AddWithValue("@Now", DateTime.UtcNow);
+            command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
             command.Parameters.AddWithValue("@UserId", userId);
             command.Parameters.AddWithValue("@ResetPurpose", AccountEmailService.ResetPurpose);
             await command.ExecuteNonQueryAsync();

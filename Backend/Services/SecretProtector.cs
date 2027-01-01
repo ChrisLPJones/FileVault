@@ -28,8 +28,15 @@ public sealed class SecretProtector
     private bool _hashKeyCarried;
 
     public SecretProtector(IConfiguration config) : this(FileEncryption.ParseMasterKey(config["Encryption:MasterKey"])
-        ?? throw new InvalidOperationException("Encryption:MasterKey must be a base64-encoded 32-byte key."))
+        ?? throw new InvalidOperationException("Encryption:MasterKey must be a base64-encoded 32-byte key."), zeroAfter: true)
     {
+    }
+
+    // For a key parsed only for this: once the derived keys are made, it is wiped
+    private SecretProtector(byte[] masterKey, bool zeroAfter) : this(masterKey)
+    {
+        if (zeroAfter)
+            CryptographicOperations.ZeroMemory(masterKey);
     }
 
     // For the master key rotation command, which holds the old and the new key at once
