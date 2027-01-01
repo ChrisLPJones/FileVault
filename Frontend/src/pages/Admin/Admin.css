@@ -80,8 +80,8 @@
 
 /* The disk's upload limit, under the totals; it turns into an alert once uploads are being refused */
 .admin-disk-limit {
-    margin-top: -6px;
-    margin-bottom: 16px;
+    margin: -6px auto 16px; /* auto: the alert keeps in line with the tiles */
+    box-sizing: border-box;
     color: var(--fv-heading-on-page);
     font-size: 0.85rem;
 }

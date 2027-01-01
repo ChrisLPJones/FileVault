@@ -199,6 +199,7 @@ const FileManager = ({
                         setNavigationPaneOpen={setNavigationPaneOpen}
                       />
                       <FileList
+                        isLoading={isLoading}
                         onCreateFolder={onCreateFolder}
                         onRename={onRename}
                         onFileOpen={onFileOpen}

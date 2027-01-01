@@ -1,5 +1,5 @@
 import { MdClose } from "react-icons/md";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "../../contexts/TranslationProvider";
 import "./Modal.scss";
 
@@ -17,6 +17,9 @@ const Modal = ({
 
   const handleKeyDown = (e) => {
     if (e.key === "Escape") {
+      // Only the dialog closes: the app's own Escape would also clear the selection, taking the
+      // toolbar button that opened it (and so the place focus returns to) with it
+      e.stopPropagation();
       setShow(false);
     }
   };
@@ -28,6 +31,13 @@ const Modal = ({
       modalRef.current.close();
     }
   }, [show]);
+
+  // Some dialogs are removed in the same render that hides them, so the effect above never runs.
+  // Closing on the way out, while still in the page, gives focus back to what had it before.
+  useLayoutEffect(() => {
+    const dialog = modalRef.current;
+    return () => dialog.close?.(); // jsdom has no close()
+  }, []);
 
   return (
     <dialog

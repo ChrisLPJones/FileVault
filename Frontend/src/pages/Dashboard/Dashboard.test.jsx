@@ -60,6 +60,12 @@ beforeEach(() => {
     openQuickAccess();
 });
 
+// jsdom has no modal dialogs
+beforeAll(() => {
+    HTMLDialogElement.prototype.showModal ??= function showModal() { this.setAttribute("open", ""); };
+    HTMLDialogElement.prototype.close ??= function close() { this.removeAttribute("open"); };
+});
+
 describe("Recent files", () => {
     it("doesn't count selecting a file (which shows it in the details pane)", async () => {
         await renderDashboard();
@@ -299,10 +305,39 @@ describe("Reloading the list", () => {
         // No list has arrived, so nothing claims the folder is empty
         expect(screen.queryByText("This folder is empty.")).toBeNull();
         expect(screen.queryByText("Nothing here yet")).toBeNull();
-        await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+        await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" }));
 
         expect(await screen.findByText("notes.txt", { selector: ".file-name" })).toBeInTheDocument();
         expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("still offers another try after the error is dismissed with no list loaded", async () => {
+        getAllFilesAPI.mockRejectedValueOnce(new Error("Too busy"));
+        render(
+            <MemoryRouter initialEntries={["/dashboard"]}>
+                <Dashboard />
+            </MemoryRouter>
+        );
+        await userEvent.click(await screen.findByRole("button", { name: "Dismiss error" }));
+
+        expect(screen.getByText("Your files haven't loaded.")).toBeInTheDocument();
+        await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+        expect(await screen.findByText("notes.txt", { selector: ".file-name" })).toBeInTheDocument();
+        expect(screen.queryByText("Your files haven't loaded.")).toBeNull();
+    });
+
+    it("blames the list, not the action, when only the reload after it fails", async () => {
+        await renderDashboard();
+        deleteAPI.mockResolvedValueOnce({});
+        getAllFilesAPI.mockRejectedValueOnce({ isAxiosError: true, code: "ERR_BAD_RESPONSE", response: { status: 502 } });
+
+        await userEvent.click(tile("notes.txt"));
+        await userEvent.keyboard("{Delete}");
+        await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("Could not load files");
+        expect(screen.queryByText("Could not delete items")).toBeNull();
     });
 
     it("says the folder is empty once an empty list has loaded", async () => {
@@ -331,12 +366,6 @@ describe("Reloading the list", () => {
 });
 
 describe("A refused delete", () => {
-    // jsdom has no modal dialogs
-    beforeAll(() => {
-        HTMLDialogElement.prototype.showModal ??= function showModal() { this.setAttribute("open", ""); };
-        HTMLDialogElement.prototype.close ??= function close() { this.removeAttribute("open"); };
-    });
-
     it("shows the error and reloads the list", async () => {
         await renderDashboard();
         deleteAPI.mockRejectedValueOnce({ response: { status: 404, data: { error: "File not found." } } });

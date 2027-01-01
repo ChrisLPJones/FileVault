@@ -93,7 +93,8 @@ function DashboardPage() {
             await reloadFiles();
         } catch (err) {
             console.error(err);
-            setError(getErrorMessage(err, errorMessage));
+            // After a successful action it is only the list that failed: don't say the action did
+            setError(getErrorMessage(err, reloading ? "Could not load files" : errorMessage));
             setListFailed(reloading);
         } finally {
             setActions((count) => count - 1);
