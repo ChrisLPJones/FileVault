@@ -30,7 +30,7 @@ public static class SignupRateLimit
     {
         // Every policy that reads RateLimiting:*, not just sign-ups
         List<string> policies = ["auth", "refresh", "two-factor", "share", "share-download", "share-zip", "user-zip", "user-copy", "user-restore", "listing", "share-listing", "site", "email",
-            "confirm-failures", "address-email"];
+            "confirm-failures", "address-email", "password-changes"];
         if (hosted)
             policies.Add("signup");
         // A queue may be empty (0); the wait in it has to be some time

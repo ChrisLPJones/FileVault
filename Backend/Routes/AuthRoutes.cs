@@ -308,6 +308,7 @@ namespace Backend.Routes
                 AuthServices auth,
                 AccessTokenGate tokenGate,
                 RememberedBrowser remembered,
+                FailureThrottle throttle,
                 SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
@@ -325,16 +326,22 @@ namespace Backend.Routes
                 if (passwordError != null || request.NewPassword is null)
                     return Results.BadRequest(new { error = passwordError ?? "New password is required" });
 
+                // Each change ends the reset link the owner may be waiting for, so someone who knows the
+                // password must not be able to make them without end. Counted only once the current
+                // password is right; a reset by email clears the count
+                if (!throttle.TryAcquire(ThrottleBucket.PasswordChange, userId, out var retryAfter))
+                    return Throttling.TooManyAttempts(http, retryAfter, account.Email,
+                        "You've changed your password too many times. Please try again later.");
+
                 // Looked up before the change, which ends what browsers remembered until now
                 var browser = remembered.Find(http, account.Id, seen.TokensValidAfter);
 
                 // Ends every session and the access tokens issued so far (TokensValidAfter), then
                 // this client gets a fresh session and an access token issued after that moment
-                var hash = auth.GeneratePasswordHash(request.NewPassword);
-                var changedAt = DateTime.UtcNow;
-                var result = await db.SetPasswordAndSignOutAsync(userId, hash, seen: seen, changedAt: changedAt);
+                var result = await db.SetPasswordAndSignOutAsync(userId, auth.GeneratePasswordHash(request.NewPassword), seen: seen);
                 if (!result.Success)
                     return Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
+                var changedAt = result.ChangedAt!.Value; // exactly the TokensValidAfter stored
                 tokenGate.Evict(userId);
                 Throttling.ResetSignInLimits(http, userId, account.Email, codes: false, browser);
                 if (browser != null)

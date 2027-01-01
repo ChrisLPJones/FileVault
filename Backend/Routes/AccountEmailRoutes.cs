@@ -67,7 +67,10 @@ namespace Backend.Routes
 
                 var use = seen == null ? null : await AccountEmailService.ConsumeAsync(request.Token, AccountEmailService.ResetPurpose, db);
                 var user = use == null ? null : await db.GetUserByUserId(use.UserId);
-                if (use == null || user == null || seen!.Suspended)
+                // A link sent to an address the account no longer has is refused too: one asked for just
+                // before an email change was undone can be stored just after it
+                if (use == null || user == null || seen!.Suspended ||
+                    (use.Email != null && !string.Equals(use.Email, user.Email, StringComparison.OrdinalIgnoreCase)))
                     return Results.BadRequest(new { error = "This reset link is invalid or has expired. Please ask for a new one." });
 
                 // Signs out every session and stops the access tokens already issued

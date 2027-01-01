@@ -246,6 +246,7 @@ memory, so a restart clears them.
 |---|---|---|
 | Wrong passwords or two-factor codes in a row at sign-in | A growing wait, see "Wrong passwords and codes at sign-in" below | `SignInDelay:*` (not under `RateLimiting`) |
 | Wrong password (or authenticator code) while signed in, per account: change password or email, two-factor settings, delete account. Passwords and codes are counted separately | 10 per 15 minutes | `confirm-failures` |
+| Password changes from Settings, per account (successful ones; a wrong current password counts against the limit above instead). A password reset by email, an undone email change or a password set by an administrator clears the count | 5 per hour | `password-changes` |
 | Emails to one address, per kind (password reset, confirmation link, "someone tried to sign up", email-change link or "someone tried to use your address"). Extra ones are silently not sent | 5 per hour | `address-email` |
 | Shared-folder zip downloads running at once per client address | 2 | `share-zip` (`PermitLimit` only) |
 | Zip downloads running at once per signed-in account | 2 | `user-zip` (`PermitLimit` only) |

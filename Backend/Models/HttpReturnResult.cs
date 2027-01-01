@@ -10,6 +10,9 @@ namespace Backend.Models
         // HTTP status to use when Success is false (defaults to 400 in the routes)
         public int? StatusCode { get; init; }
 
+        // The TokensValidAfter a password change stored (see SetPasswordAndSignOutAsync)
+        public DateTime? ChangedAt { get; init; }
+
         public static HttpReturnResult NotFound(string message) => new(false, message) { StatusCode = 404 };
         public static HttpReturnResult Conflict(string message) => new(false, message) { StatusCode = 409 };
 

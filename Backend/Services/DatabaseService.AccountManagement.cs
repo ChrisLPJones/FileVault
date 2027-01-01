@@ -68,10 +68,22 @@ public partial class DatabaseServices
     //
     // With `seen` (a change made from a signed-in session), nothing is written if TokensValidAfter
     // has moved since it was read, i.e. the account was reset, restored or signed out meanwhile:
-    // SessionEnded. `changedAt` is the moment to store, for a caller that goes on to start a session.
+    // SessionEnded. On success ChangedAt is the TokensValidAfter stored, for a caller that goes on to
+    // start a session.
     public Task<HttpReturnResult> SetPasswordAndSignOutAsync(string userId, string passwordHash, bool refuseAdmin = false,
-        UserAuthState? seen = null, DateTime? changedAt = null) =>
-        RetryOnDeadlockAsync(() => SetPasswordAndSignOutOnceAsync(userId, passwordHash, refuseAdmin, seen, changedAt ?? DateTime.UtcNow));
+        UserAuthState? seen = null) =>
+        RetryOnDeadlockAsync(() => SetPasswordAndSignOutOnceAsync(userId, passwordHash, refuseAdmin, seen));
+
+    // Lock the user's row and only then take the moment to store as TokensValidAfter: a refresh or
+    // sign-in that got in first has an earlier issue time, and one that comes later waits and finds
+    // its session ended
+    private static async Task<DateTime> LockUserAndReadClockAsync(SqlConnection connection, SqlTransaction transaction, string userId)
+    {
+        await using var command = new SqlCommand("SELECT 1 FROM Users WITH (UPDLOCK, ROWLOCK) WHERE Id = @UserId", connection, transaction);
+        command.Parameters.AddWithValue("@UserId", userId);
+        await command.ExecuteScalarAsync();
+        return DateTime.UtcNow;
+    }
 
     public const string SessionEndedMessage = "Invalid token";
 
@@ -86,12 +98,13 @@ public partial class DatabaseServices
     }
 
     private async Task<HttpReturnResult> SetPasswordAndSignOutOnceAsync(string userId, string passwordHash, bool refuseAdmin,
-        UserAuthState? seen, DateTime now)
+        UserAuthState? seen)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
 
+        var now = await LockUserAndReadClockAsync(connection, transaction, userId);
         await using var command = new SqlCommand(@"
             UPDATE Users SET PasswordHash = @PasswordHash, TokensValidAfter = @Now
             WHERE Id = @UserId AND (@RefuseAdmin = 0 OR IsAdmin = 0) AND " + SeenStillHolds + @";
@@ -119,7 +132,7 @@ public partial class DatabaseServices
         await transaction.CommitAsync();
         return outcome switch
         {
-            1 => new HttpReturnResult(true),
+            1 => new HttpReturnResult(true) { ChangedAt = now },
             2 => new HttpReturnResult(false, AdminAccountsLockedMessage),
             3 => new HttpReturnResult(false, SessionEndedMessage) { StatusCode = StatusCodes.Status401Unauthorized },
             _ => HttpReturnResult.NotFound("User not found")
@@ -206,6 +219,7 @@ public partial class DatabaseServices
 
         if (suspended)
         {
+            var now = await LockUserAndReadClockAsync(connection, transaction, userId);
             await using var command = new SqlCommand(@"
                 UPDATE Users SET SuspendedAt = COALESCE(SuspendedAt, SYSUTCDATETIME()), TokensValidAfter = @Now
                 WHERE Id = @UserId;
@@ -214,7 +228,7 @@ public partial class DatabaseServices
                 UPDATE AccountTokens SET UsedAt = SYSUTCDATETIME()
                 FROM AccountTokens WITH (INDEX (IX_AccountTokens_UserId))
                 WHERE UserId = @UserId AND Purpose = @ResetPurpose AND UsedAt IS NULL;", connection, transaction);
-            command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
+            command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = now;
             command.Parameters.AddWithValue("@UserId", userId);
             command.Parameters.AddWithValue("@ResetPurpose", AccountEmailService.ResetPurpose);
             await command.ExecuteNonQueryAsync();
