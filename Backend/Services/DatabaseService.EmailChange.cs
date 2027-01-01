@@ -239,9 +239,15 @@ public partial class DatabaseServices
             return new EmailChangeResult(EmailChangeOutcome.Invalid);
         }
 
+        // The old address is about to be reserved for its undo link: nobody else may take it between
+        // the change and the link being committed
+        if (undo != null && oldVerified)
+            await TakeEmailAddressLockAsync(connection, transaction, oldEmail);
+
         // The locked re-check and the unique constraint both guard against the address having been
         // registered (or confirmed by another account) since the request
-        int changed;
+        var reserved = await IsAddressReservedAsync(connection, transaction, newEmail, userId);
+        var changed = 0;
         try
         {
             await using var update = new SqlCommand(@"
@@ -250,7 +256,8 @@ public partial class DatabaseServices
                   AND NOT EXISTS (SELECT 1 FROM Users WITH (UPDLOCK, HOLDLOCK) WHERE Email = @NewEmail AND Id <> @UserId)", connection, transaction);
             update.Parameters.AddWithValue("@NewEmail", newEmail);
             update.Parameters.AddWithValue("@UserId", userId);
-            changed = await update.ExecuteNonQueryAsync();
+            if (!reserved)
+                changed = await update.ExecuteNonQueryAsync();
         }
         catch (SqlException ex) when (ex.Number is 2627 or 2601)
         {

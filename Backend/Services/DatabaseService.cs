@@ -558,12 +558,16 @@ public partial class DatabaseServices
         }
 
         var email = user.Email.Trim().ToLowerInvariant();
+        await TakeEmailAddressLockAsync(connection, transaction, email);
         await using (var exists = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Email = @Email", connection, transaction))
         {
             exists.Parameters.AddWithValue("@Email", email);
             if (Convert.ToInt32(await exists.ExecuteScalarAsync()) > 0)
                 return RegisterResult.EmailTaken;
         }
+        // After the look in Users: an address seen as free there has its undo link committed by now
+        if (await IsAddressReservedAsync(connection, transaction, email, null))
+            return RegisterResult.EmailTaken;
 
         const string query = @"
             INSERT INTO Users (FirstName, LastName, Email, PasswordHash, IsAdmin, IsPermanent)
@@ -960,10 +964,13 @@ public partial class DatabaseServices
     // The batch runs in one explicit transaction (XACT_ABORT ON) that locks the user's Users row first
     // (like every token writer), so a deadlock victim rolls back the delete, insert and session
     // cleanup together and the retry starts clean.
-    public Task<bool> StoreRefreshTokenAsync(string userId, Guid sessionId, string tokenHash, DateTime expiresAtUtc) =>
-        RetryOnDeadlockAsync(() => StoreRefreshTokenOnceAsync(userId, sessionId, tokenHash, expiresAtUtc));
+    // With `seen`, also false if TokensValidAfter has moved since it was read (see SeenStillHolds)
+    public Task<bool> StoreRefreshTokenAsync(string userId, Guid sessionId, string tokenHash, DateTime expiresAtUtc,
+        UserAuthState? seen = null) =>
+        RetryOnDeadlockAsync(() => StoreRefreshTokenOnceAsync(userId, sessionId, tokenHash, expiresAtUtc, seen));
 
-    private async Task<bool> StoreRefreshTokenOnceAsync(string userId, Guid sessionId, string tokenHash, DateTime expiresAtUtc)
+    private async Task<bool> StoreRefreshTokenOnceAsync(string userId, Guid sessionId, string tokenHash, DateTime expiresAtUtc,
+        UserAuthState? seen)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -976,7 +983,8 @@ public partial class DatabaseServices
             DELETE RefreshTokens FROM RefreshTokens WITH (INDEX (IX_RefreshTokens_UserId)) WHERE UserId = @UserId AND ExpiresAt < SYSUTCDATETIME();
             INSERT INTO RefreshTokens (UserId, SessionId, TokenHash, ExpiresAt)
             SELECT @UserId, @SessionId, @TokenHash, @ExpiresAt
-            WHERE EXISTS (SELECT 1 FROM Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId AND SuspendedAt IS NULL);
+            WHERE EXISTS (SELECT 1 FROM Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId AND SuspendedAt IS NULL
+                AND " + SeenStillHolds + @");
             DECLARE @Stored INT = @@ROWCOUNT;
             DELETE Sessions FROM Sessions WITH (INDEX (IX_Sessions_UserId)) WHERE UserId = @UserId
                 AND NOT EXISTS (SELECT 1 FROM RefreshTokens r WITH (FORCESEEK, INDEX (IX_RefreshTokens_SessionId)) WHERE r.SessionId = Sessions.Id);
@@ -988,6 +996,7 @@ public partial class DatabaseServices
         command.Parameters.AddWithValue("@SessionId", sessionId);
         AddTokenHash(command, tokenHash);
         command.Parameters.AddWithValue("@ExpiresAt", expiresAtUtc);
+        AddSeen(command, seen);
         return Convert.ToInt32(await command.ExecuteScalarAsync()) > 0;
     }
 

@@ -22,6 +22,9 @@ public sealed record RotationOptions(bool DryRun = false, bool SkipUnreadable = 
     // Called with "Table.Column" after each column's rows have been rewritten, before anything is
     // committed. For tests, to fail or kill the connection part-way through.
     public Func<string, Task>? AfterTable { get; init; }
+
+    // How long to wait for SQL Server's own telemetry connection, when it is the only other one
+    public TimeSpan TelemetryWait { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 // Re-wraps everything that is stored under ENCRYPTION_MASTER_KEY with a new key, in one SQL
@@ -111,9 +114,19 @@ public static class MasterKeyRotation
             // The lock only shows an API of this version with a live guard connection. Any other open
             // connection to the database (an older API, one that started while the database was down) also blocks.
             var others = await OtherSessionsAsync(connection, log, ct);
+            // SQL Server's telemetry connects now and then for a moment: when it is the only one, give
+            // it time to leave. Anything else is refused at once.
+            var deadline = DateTime.UtcNow + options.TelemetryWait;
+            if (others is { OnlyTelemetry: true })
+                log("Waiting for SQL Server's telemetry connection to close...");
+            while (others is { OnlyTelemetry: true } && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(500, ct);
+                others = await OtherSessionsAsync(connection, log, ct);
+            }
             if (others != null)
                 return new(RotationStatus.Refused,
-                    $"Other connections are open to this database: {others}. Stop the API (docker compose stop api) and anything else using the database, then run again.");
+                    $"Other connections are open to this database: {others.List}. Stop the API (docker compose stop api) and anything else using the database, then run again.");
 
             transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
             var result = await RotateAsync(connection, transaction, oldKey, newKey, oldFingerprint, newFingerprint, options, log, ct);
@@ -157,7 +170,11 @@ public static class MasterKeyRotation
     }
 
     // null when no other user session is connected to this database; otherwise a description (program names, counts)
-    private static async Task<string?> OtherSessionsAsync(SqlConnection connection, Action<string> log, CancellationToken ct)
+    private const string TelemetryProgram = "SQLServerCEIP";
+
+    private sealed record OtherSessions(string List, bool OnlyTelemetry);
+
+    private static async Task<OtherSessions?> OtherSessionsAsync(SqlConnection connection, Action<string> log, CancellationToken ct)
     {
         try
         {
@@ -177,9 +194,13 @@ public static class MasterKeyRotation
                 GROUP BY program_name", connection);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var found = new List<string>();
+            var onlyTelemetry = true;
             while (await reader.ReadAsync(ct))
+            {
+                onlyTelemetry &= reader.GetString(0) == TelemetryProgram;
                 found.Add($"{reader.GetString(0)} x{reader.GetInt32(1)}");
-            return found.Count == 0 ? null : string.Join(", ", found);
+            }
+            return found.Count == 0 ? null : new OtherSessions(string.Join(", ", found), onlyTelemetry);
         }
         catch (SqlException ex) when (ex.Number is 297 or 300 or 229)
         {

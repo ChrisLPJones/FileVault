@@ -169,22 +169,27 @@ public partial class DatabaseServices
 
     // Store a login challenge (hash only) and drop this user's finished or expired ones.
     // The expiry uses the database clock, like the checks against it.
-    public Task StoreLoginChallengeAsync(string userId, string tokenHash, TimeSpan lifetime) =>
-        RetryOnDeadlockAsync(() => StoreLoginChallengeOnceAsync(userId, tokenHash, lifetime));
+    // With `seen`, nothing is stored if TokensValidAfter has moved since it was read: the password
+    // that earned the challenge is no longer the account's
+    public Task StoreLoginChallengeAsync(string userId, string tokenHash, TimeSpan lifetime, UserAuthState? seen = null) =>
+        RetryOnDeadlockAsync(() => StoreLoginChallengeOnceAsync(userId, tokenHash, lifetime, seen));
 
-    private async Task StoreLoginChallengeOnceAsync(string userId, string tokenHash, TimeSpan lifetime)
+    private async Task StoreLoginChallengeOnceAsync(string userId, string tokenHash, TimeSpan lifetime, UserAuthState? seen)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
         const string query = @"
             DELETE LoginChallenges FROM LoginChallenges WITH (INDEX (IX_LoginChallenges_UserId)) WHERE UserId = @UserId AND (ExpiresAt < SYSUTCDATETIME() OR UsedAt IS NOT NULL);
-            INSERT INTO LoginChallenges (UserId, TokenHash, ExpiresAt) VALUES (@UserId, @TokenHash, DATEADD(second, @Seconds, SYSUTCDATETIME()));";
+            INSERT INTO LoginChallenges (UserId, TokenHash, ExpiresAt)
+            SELECT @UserId, @TokenHash, DATEADD(second, @Seconds, SYSUTCDATETIME())
+            FROM Users WITH (UPDLOCK) WHERE Id = @UserId AND " + SeenStillHolds + ";";
 
         await using var command = new SqlCommand(query, connection);
         command.Parameters.AddWithValue("@UserId", userId);
         AddTokenHash(command, tokenHash);
         command.Parameters.AddWithValue("@Seconds", (int)lifetime.TotalSeconds);
+        AddSeen(command, seen);
         await command.ExecuteNonQueryAsync();
     }
 

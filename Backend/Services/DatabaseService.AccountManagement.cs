@@ -25,12 +25,15 @@ public partial class DatabaseServices
         await TakeAdminMembershipLockAsync(connection, transaction);
 
         var email = user.Email.Trim().ToLowerInvariant();
+        await TakeEmailAddressLockAsync(connection, transaction, email);
         await using (var exists = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Email = @Email", connection, transaction))
         {
             exists.Parameters.AddWithValue("@Email", email);
             if (Convert.ToInt32(await exists.ExecuteScalarAsync()) > 0)
                 return null;
         }
+        if (await IsAddressReservedAsync(connection, transaction, email, null))
+            return null;
 
         try
         {
@@ -62,10 +65,28 @@ public partial class DatabaseServices
     // password-reset links, and TokensValidAfter, which makes the access tokens they hold stop
     // working now (see AccessTokenGate). Not found is 404; with refuseAdmin an administrator is
     // refused (400), decided by the same UPDATE that would write, so it can't race a promotion.
-    public Task<HttpReturnResult> SetPasswordAndSignOutAsync(string userId, string passwordHash, bool refuseAdmin = false) =>
-        RetryOnDeadlockAsync(() => SetPasswordAndSignOutOnceAsync(userId, passwordHash, refuseAdmin));
+    //
+    // With `seen` (a change made from a signed-in session), nothing is written if TokensValidAfter
+    // has moved since it was read, i.e. the account was reset, restored or signed out meanwhile:
+    // SessionEnded. `changedAt` is the moment to store, for a caller that goes on to start a session.
+    public Task<HttpReturnResult> SetPasswordAndSignOutAsync(string userId, string passwordHash, bool refuseAdmin = false,
+        UserAuthState? seen = null, DateTime? changedAt = null) =>
+        RetryOnDeadlockAsync(() => SetPasswordAndSignOutOnceAsync(userId, passwordHash, refuseAdmin, seen, changedAt ?? DateTime.UtcNow));
 
-    private async Task<HttpReturnResult> SetPasswordAndSignOutOnceAsync(string userId, string passwordHash, bool refuseAdmin)
+    public const string SessionEndedMessage = "Invalid token";
+
+    // The parameters of SeenStillHolds
+    private const string SeenStillHolds =
+        "(@CheckSeen = 0 OR (TokensValidAfter IS NULL AND @Seen IS NULL) OR TokensValidAfter = @Seen)";
+
+    private static void AddSeen(SqlCommand command, UserAuthState? seen)
+    {
+        command.Parameters.AddWithValue("@CheckSeen", seen != null);
+        command.Parameters.Add("@Seen", System.Data.SqlDbType.DateTime2).Value = (object?)seen?.TokensValidAfter ?? DBNull.Value;
+    }
+
+    private async Task<HttpReturnResult> SetPasswordAndSignOutOnceAsync(string userId, string passwordHash, bool refuseAdmin,
+        UserAuthState? seen, DateTime now)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -73,10 +94,12 @@ public partial class DatabaseServices
 
         await using var command = new SqlCommand(@"
             UPDATE Users SET PasswordHash = @PasswordHash, TokensValidAfter = @Now
-            WHERE Id = @UserId AND (@RefuseAdmin = 0 OR IsAdmin = 0);
+            WHERE Id = @UserId AND (@RefuseAdmin = 0 OR IsAdmin = 0) AND " + SeenStillHolds + @";
             IF @@ROWCOUNT = 0
             BEGIN
-                SELECT CASE WHEN EXISTS (SELECT 1 FROM Users WHERE Id = @UserId) THEN 2 ELSE 0 END;
+                SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM Users WHERE Id = @UserId) THEN 0
+                            WHEN @RefuseAdmin = 1 AND EXISTS (SELECT 1 FROM Users WHERE Id = @UserId AND IsAdmin = 1) THEN 2
+                            ELSE 3 END;
                 RETURN;
             END
             UPDATE RefreshTokens SET RevokedAt = SYSUTCDATETIME() FROM RefreshTokens WITH (INDEX (IX_RefreshTokens_UserId)) WHERE UserId = @UserId AND RevokedAt IS NULL;
@@ -86,9 +109,10 @@ public partial class DatabaseServices
             WHERE UserId = @UserId AND Purpose = @ResetPurpose AND UsedAt IS NULL;
             SELECT 1;", connection, transaction);
         command.Parameters.AddWithValue("@PasswordHash", passwordHash);
-        command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
+        command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = now;
         command.Parameters.AddWithValue("@UserId", userId);
         command.Parameters.AddWithValue("@RefuseAdmin", refuseAdmin);
+        AddSeen(command, seen);
         command.Parameters.AddWithValue("@ResetPurpose", AccountEmailService.ResetPurpose);
         var outcome = Convert.ToInt32(await command.ExecuteScalarAsync());
 
@@ -97,6 +121,7 @@ public partial class DatabaseServices
         {
             1 => new HttpReturnResult(true),
             2 => new HttpReturnResult(false, AdminAccountsLockedMessage),
+            3 => new HttpReturnResult(false, SessionEndedMessage) { StatusCode = StatusCodes.Status401Unauthorized },
             _ => HttpReturnResult.NotFound("User not found")
         };
     }

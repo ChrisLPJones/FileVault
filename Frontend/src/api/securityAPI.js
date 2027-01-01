@@ -13,7 +13,8 @@ export const SESSIONS_CHANGED_EVENT = "fv-sessions-change";
 export const notifySessionsChanged = () => window.dispatchEvent(new Event(SESSIONS_CHANGED_EVENT));
 
 // Turns 2FA on and signs out every other session.
-// Returns { recoveryCodes (only ever shown once), otherSessionsSignedOut }
+// Returns { recoveryCodes (only ever shown once), otherSessionsSignedOut,
+// otherSessionsFailed (on, but the other sessions couldn't be signed out) }
 export const enableTwoFactorAPI = async (code) => {
     const data = (await api.post("/user/2fa/enable", { code })).data;
     notifySessionsChanged();

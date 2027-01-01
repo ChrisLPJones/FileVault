@@ -94,10 +94,10 @@ public class TwoFactorService
 
 
     // Start the second login step: a random, single-use token the client sends back with the code
-    public async Task<string> CreateLoginChallengeAsync(string userId)
+    public async Task<string> CreateLoginChallengeAsync(string userId, DatabaseServices.UserAuthState? seen = null)
     {
         var token = Base64Url(RandomNumberGenerator.GetBytes(32));
-        await _db.StoreLoginChallengeAsync(userId, HashToken(token), ChallengeLifetime);
+        await _db.StoreLoginChallengeAsync(userId, HashToken(token), ChallengeLifetime, seen);
         return token;
     }
 

@@ -224,6 +224,7 @@ without the first four.
 | `FILEVAULT_MODE` | Optional: `self-hosted` (default) or `hosted` (section 9). Anything else stops the API starting |
 | `HOSTED_CONTACT_EMAIL` | Optional, hosted mode only: the address users are told to email to ask for a permanent account |
 | `STORAGE_MAX_DISK_USE_PERCENT` | Optional: uploads are refused once the drive holding the file storage is this percent full (1-99, default 80, `0` = off). See "Disk limit" below |
+| `EMAIL_CHANGE_UNDO_DAYS` | Optional: how many days the link that undoes an email change works (1-30, default 3). See "Undoing a change" below |
 | `INITIAL_ADMIN_EMAIL` | Optional, recommended on a public install: the one email that can become the first administrator (section 7) |
 | `GEOIPUPDATE_ACCOUNT_ID`, `GEOIPUPDATE_LICENSE_KEY` | Optional: MaxMind credentials for the `geoip` profile, which downloads the country database (section 8). The keyless `geoip-dbip` profile (city and region) needs no variables |
 
@@ -356,12 +357,15 @@ other email links); the old address stays the login until then. No database chan
 
 **Undoing a change.** With a mail server configured (`SMTP_HOST`), the notice sent to a confirmed old
 address after a change has a link that undoes it. The link works once, for `EmailChange__UndoDays`
-days (1 to 30, default 3; another value stops the API at start). Using it puts the old address back,
+days (`EMAIL_CHANGE_UNDO_DAYS`, 1 to 30, default 3; another value stops the API at start). Using it puts the old address back,
 makes the password unusable, signs out every device, cancels a pending change and password-reset
 links, and emails a reset link to the restored address. A further email change, or a password change or
 reset by whoever holds the account, does not end the link; using an older link ends the newer ones, and
-deleting the account removes them all. If another account has taken the old address meanwhile, nothing
-changes and the link stays usable. A suspended account stays suspended. **Two-factor authentication is
+deleting the account removes them all. While a link can still be used, its address is reserved: nobody
+else can sign up with it, be created with it or change to it (they get the same answer as for an address
+in use; an administrator creating an account is told it exists), and the account itself can change back
+to it. If another account already had the address, nothing changes and the link stays usable. The
+replaced address, if confirmed, is told that the change was undone. A suspended account stays suspended. **Two-factor authentication is
 not changed**: if someone turned it on or replaced it, an administrator has to help. Without a mail
 server no undo link is made, so it can't end up in the log. It is logged as `password_changed`.
 The hourly cleanup deletes expired links and the addresses stored with them (a change-of-address

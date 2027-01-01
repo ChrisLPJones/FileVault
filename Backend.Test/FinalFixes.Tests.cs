@@ -4,9 +4,11 @@ using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -87,6 +89,127 @@ namespace Backend.Test
         }
     }
 
+    public class FrameAncestorOriginTests(WebApplicationFactory<Program> factory)
+        : IntegrationTestBase(factory, ("RateLimiting:share-download:PermitLimit", "1000"))
+    {
+        [Fact]
+        public async Task TheHeader_IsBuiltFromSchemeAsciiHostAndPortOnly()
+        {
+            var app = WithSettings(("RateLimiting:share-download:PermitLimit", "1000"),
+                ("Cors:AllowedOrigins:0", "https://user:pass@b\u00fccher.example:8443/path"),
+                ("Cors:AllowedOrigins:1", "http://[::1]:5173"),
+                ("Cors:AllowedOrigins:2", "HTTPS://Files.Example.Test:443"),
+                ("Cors:AllowedOrigins:3", "*"));
+            var client = await NewUserAsync();
+            var file = await UploadFileAsync(client, "a.txt", "hello");
+            var share = await ReadJsonAsync(await client.PostAsJsonAsync("/shares", new { itemId = file }));
+
+            var response = await Anonymous(app).PostAsync($"/s/{share.GetProperty("token").GetString()}/download",
+                new FormUrlEncodedContent([new("password", "")]));
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.GetValues("Content-Security-Policy").Single().Should().Be(
+                "default-src 'none'; frame-ancestors https://xn--bcher-kva.example:8443 http://[::1]:5173 https://files.example.test");
+        }
+    }
+
+    // A password change or sign-in that was under way when the account's sessions were ended
+    public class StaleSignInTests(WebApplicationFactory<Program> factory) : IntegrationTestBase(factory)
+    {
+        [Fact]
+        public async Task NothingIsWritten_OnceTheSessionsHaveBeenEndedSinceTheyWereRead()
+        {
+            var email = NewEmail();
+            await NewUserAsync(email: email);
+            var db = Factory.Services.GetRequiredService<IServiceScopeFactory>().CreateScope()
+                .ServiceProvider.GetRequiredService<DatabaseServices>();
+            var userId = (await TestDatabase.ScalarAsync(Factory, "SELECT Id FROM Users WHERE Email = @Email", ("@Email", email)))!.ToString()!;
+            var seen = await db.GetUserAuthStateAsync(userId);
+            async Task<string> HashAsync() =>
+                (string)(await TestDatabase.ScalarAsync(Factory, "SELECT PasswordHash FROM Users WHERE Id = @Id", ("@Id", userId)))!;
+            async Task<int> CountAsync(string table) =>
+                Convert.ToInt32(await TestDatabase.ScalarAsync(Factory, $"SELECT COUNT(*) FROM {table} WHERE UserId = @Id", ("@Id", userId)));
+
+            // A reset (or an undo) in between
+            await ExecuteSqlAsync("UPDATE Users SET TokensValidAfter = SYSUTCDATETIME() WHERE Id = @Id", ("@Id", userId));
+            var hash = await HashAsync();
+            var tokens = await CountAsync("RefreshTokens");
+            var challenges = await CountAsync("LoginChallenges");
+
+            var change = await db.SetPasswordAndSignOutAsync(userId, "stale", seen: seen);
+            change.StatusCode.Should().Be(401);
+            (await HashAsync()).Should().Be(hash);
+            var session = await db.CreateSessionAsync(userId, "test", null);
+            (await db.StoreRefreshTokenAsync(userId, session, new string('A', 64), DateTime.UtcNow.AddDays(1), seen)).Should().BeFalse();
+            (await CountAsync("RefreshTokens")).Should().Be(tokens);
+            await db.StoreLoginChallengeAsync(userId, new string('B', 64), TimeSpan.FromMinutes(5), seen);
+            (await CountAsync("LoginChallenges")).Should().Be(challenges);
+
+            var now = await db.GetUserAuthStateAsync(userId);
+            (await db.StoreRefreshTokenAsync(userId, await db.CreateSessionAsync(userId, "test", null), new string('C', 64),
+                DateTime.UtcNow.AddDays(1), now)).Should().BeTrue();
+            await db.StoreLoginChallengeAsync(userId, new string('D', 64), TimeSpan.FromMinutes(5), now);
+            (await CountAsync("LoginChallenges")).Should().Be(challenges + 1);
+            (await db.SetPasswordAndSignOutAsync(userId, "fresh", seen: now)).Success.Should().BeTrue();
+            // Without `seen` (reset, administrator) the change is unconditional
+            (await db.SetPasswordAndSignOutAsync(userId, "again")).Success.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task APasswordChange_OvertakenByAReset_Is401_AndWritesNothing()
+        {
+            var email = NewEmail();
+            var reset = false;
+            var armed = false;
+            // The limit is read after the account's state and before the new password is written
+            var app = WithHost(builder => builder.ConfigureAppConfiguration((_, config) =>
+                config.Add(new Hook("RateLimiting:confirm-failures:PermitLimit", () =>
+                {
+                    if (!armed || reset)
+                        return;
+                    reset = true;
+                    // A configuration source can only be synchronous
+#pragma warning disable xUnit1031
+                    ExecuteSqlAsync("UPDATE Users SET TokensValidAfter = SYSUTCDATETIME() WHERE Email = @Email", ("@Email", email))
+                        .GetAwaiter().GetResult();
+#pragma warning restore xUnit1031
+                }))), Factory);
+            var client = await NewUserAsync(app, email);
+            async Task<object?> HashAsync() =>
+                await TestDatabase.ScalarAsync(Factory, "SELECT PasswordHash FROM Users WHERE Email = @Email", ("@Email", email));
+            var before = await HashAsync();
+            armed = true;
+
+            var response = await client.PostAsJsonAsync("/user/password",
+                new { currentPassword = Password, newPassword = "N3wPassword!" });
+
+            reset.Should().BeTrue();
+            response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            (await ReadJsonAsync(response)).GetProperty("error").GetString().Should().Be("Invalid token");
+            response.Headers.Contains("Set-Cookie").Should().BeFalse();
+            (await HashAsync()).Should().Be(before);
+        }
+
+        // A configuration source with no values that runs an action when one key is looked up
+        private sealed class Hook(string key, Action action) : IConfigurationSource, IConfigurationProvider
+        {
+            public IConfigurationProvider Build(IConfigurationBuilder builder) => this;
+
+            public bool TryGet(string requested, out string? value)
+            {
+                if (requested == key)
+                    action();
+                value = null;
+                return false;
+            }
+
+            public void Set(string k, string? value) { }
+            public void Load() { }
+            public IChangeToken GetReloadToken() => new CancellationChangeToken(CancellationToken.None);
+            public IEnumerable<string> GetChildKeys(IEnumerable<string> earlierKeys, string? parentPath) => earlierKeys;
+        }
+    }
+
     public class AdminPendingEmailTests(WebApplicationFactory<Program> factory)
         : IntegrationTestBase(factory, ("RateLimiting:email:PermitLimit", "1000"))
     {
@@ -159,6 +282,7 @@ namespace Backend.Test
                 var body = await ReadJsonAsync(response);
                 body.GetProperty("recoveryCodes").GetArrayLength().Should().Be(10);
                 body.GetProperty("otherSessionsSignedOut").GetInt32().Should().Be(0);
+                body.GetProperty("otherSessionsFailed").GetBoolean().Should().BeTrue();
                 var messages = logs.Messages.Select(m => m.Message).ToList();
                 messages.Should().Contain($"FV_SECURITY event=2fa_changed user={email} ip=-");
                 messages.Should().Contain(m => m.StartsWith("Could not sign out the other sessions"));

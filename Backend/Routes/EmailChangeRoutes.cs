@@ -27,8 +27,11 @@ namespace Backend.Routes
             // Only real accounts count; other people's pending addresses are not stored anywhere that conflicts.
             // A taken address is not refused: the answer and the pending change look the same as for a free one.
             var taken = await db.FindAccountConflictAsync(email, account.Id.ToString()) != null;
+            // Held for another account's undo link: answered like any other address, and nothing is
+            // sent to it (its owner asked for nothing)
+            var reserved = await db.IsAddressReservedAsync(email, account.Id.ToString());
             var (outcome, expires) = await emails.TrySendEmailChangeConfirmationAsync(account, email, db, maxPerDay, cooldown, taken,
-                () => throttle.TryAcquire(ThrottleBucket.AddressEmail, $"change:{FailureThrottle.NormaliseEmail(email)}", out _));
+                () => !reserved && throttle.TryAcquire(ThrottleBucket.AddressEmail, $"change:{FailureThrottle.NormaliseEmail(email)}", out _));
             return outcome switch
             {
                 DatabaseServices.EmailChangeStoreOutcome.DailyLimit => (null,
@@ -214,23 +217,29 @@ namespace Backend.Routes
                 securityLog.Log(SecurityEvent.PasswordChanged, http, restored);
 
                 const string done = "Your old email address is back and every device has been signed out. ";
-                // A suspended account stays suspended, and couldn't use a reset link
-                if ((await db.GetUserAuthStateAsync(userId)).Suspended)
-                    return Results.Ok(new { success = done + "This account is suspended; contact your FileVault administrator." });
-
+                // The undo is done and its link used, so nothing from here on may answer as if it had failed
+                var logger = loggers.CreateLogger("Backend.EmailUndo");
+                var suspended = false;
                 try
                 {
                     var account = await db.GetUserByUserId(userId);
-                    if (account != null)
+                    if (account != null && result.ReplacedWasVerified &&
+                        !string.Equals(result.ReplacedEmail, restored, StringComparison.OrdinalIgnoreCase))
+                        emails.SendEmailChangeUndoneNotice(result.ReplacedEmail!, account.FirstName);
+
+                    // A suspended account stays suspended, and couldn't use a reset link
+                    suspended = (await db.GetUserAuthStateAsync(userId)).Suspended;
+                    if (!suspended && account != null)
                         await emails.SendPasswordResetAsync(account, db);
                 }
                 catch (Exception ex)
                 {
-                    // The undo is done and its link used, so don't answer as if it had failed
-                    loggers.CreateLogger("Backend.EmailUndo").LogError(ex, "Could not send the reset link after an email change was undone");
+                    logger.LogError(ex, "Could not send the emails after an email change was undone");
                     return Results.Ok(new { success = done + "Use \"Forgot password\" to choose a new password." });
                 }
-                return Results.Ok(new { success = done + "We've emailed it a link to choose a new password." });
+                return Results.Ok(new { success = done + (suspended
+                    ? "This account is suspended; contact your FileVault administrator."
+                    : "We've emailed it a link to choose a new password.") });
             })
                 .WithTags("Account")
                 .WithSummary("Undo a confirmed email change with the token from the notice sent to the old address: " +

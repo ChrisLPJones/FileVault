@@ -164,6 +164,15 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
                   "Two-factor authentication is not changed by it; if that stops you signing in, contact your " +
                   "FileVault administrator.")));
 
+    // After an undo: tell the address that was replaced (the caller checks that it was a confirmed
+    // one). No link.
+    public void SendEmailChangeUndoneNotice(string replacedEmail, string firstName) =>
+        queue.Enqueue(new EmailMessage(replacedEmail, "Your FileVault email address change was undone",
+            $"Hi {firstName},\n\n" +
+            "The change of your FileVault account to this email address was undone from the old address, " +
+            "so you no longer sign in with this one.\n\n" +
+            "If that wasn't you, contact your FileVault administrator."));
+
     // Tells a user their account will be removed for inactivity (hosted mode). Not queued: the caller
     // sends it and has to know whether that worked. The address is only emailed if it was confirmed.
     public EmailMessage InactivityWarning(string email, string firstName, DateTime removalDueAt, int inactiveDays, string? contactEmail)

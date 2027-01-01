@@ -105,6 +105,7 @@ function TwoFactorCard({ email = "" }) {
     const [useRecoveryCode, setUseRecoveryCode] = useState(false);
     const [setup, setSetup] = useState(null); // { secret, otpAuthUri, qr }
     const [recoveryCodes, setRecoveryCodes] = useState([]);
+    const [sessionsFailed, setSessionsFailed] = useState(false); // turned on, but other devices stayed signed in
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState(null);
 
@@ -127,6 +128,7 @@ function TwoFactorCard({ email = "" }) {
         setCode("");
         setUseRecoveryCode(false);
         setSetup(null);
+        setSessionsFailed(false);
     };
 
     // Run a form action with the busy flag and error handling
@@ -154,8 +156,9 @@ function TwoFactorCard({ email = "" }) {
     });
 
     const confirmSetup = run("Could not turn on two-factor authentication", async () => {
-        const { recoveryCodes: codes, otherSessionsSignedOut } = await enableTwoFactorAPI(code.trim());
+        const { recoveryCodes: codes, otherSessionsSignedOut, otherSessionsFailed } = await enableTwoFactorAPI(code.trim());
         reset("codes");
+        setSessionsFailed(otherSessionsFailed === true);
         setRecoveryCodes(codes);
         setStatus({
             type: "success",
@@ -282,7 +285,16 @@ function TwoFactorCard({ email = "" }) {
                 </form>
             )}
 
-            {mode === "codes" && <RecoveryCodes codes={recoveryCodes} onDone={() => { setRecoveryCodes([]); cancel(); }} />}
+            {mode === "codes" && (
+                <>
+                    {sessionsFailed && (
+                        <div className="settings-alert danger" role="alert">
+                            Couldn&apos;t sign out your other devices. Do it under &quot;Where you&apos;re logged in&quot;.
+                        </div>
+                    )}
+                    <RecoveryCodes codes={recoveryCodes} onDone={() => { setRecoveryCodes([]); cancel(); }} />
+                </>
+            )}
 
             {mode === "regenerate" && (
                 <form onSubmit={regenerate}>

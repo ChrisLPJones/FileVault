@@ -14,15 +14,25 @@ public static class SecurityHeaders
 
     public static void AllowDownloadInFrontendFrame(this HttpContext context) => context.Items[ShareDownloadItem] = true;
 
-    // Only the origins in Cors:AllowedOrigins (never the request's Origin), reduced to
-    // scheme://host[:port] so nothing else can get into the header
+    // Only the origins in Cors:AllowedOrigins (never the request's Origin)
     private static string[] FrontendOrigins(HttpContext context) =>
         (context.RequestServices.GetRequiredService<IConfiguration>().GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])
-        .Select(origin => Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
-            ? uri.GetLeftPart(UriPartial.Authority) : null)
+        .Select(FrameAncestor)
         .OfType<string>()
-        .Where(origin => origin.IndexOfAny([';', ',', ' ', '*']) < 0)
         .ToArray();
+
+    // scheme://host[:port] built from the parsed parts, so that nothing else (user info, a path) gets
+    // into the header, and with the host in its ASCII form, as a header can't carry other characters.
+    // Null for anything that isn't a web address.
+    private static string? FrameAncestor(string origin)
+    {
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+        var host = uri.HostNameType == UriHostNameType.IPv6 ? $"[{uri.IdnHost}]" : uri.IdnHost;
+        if (host.Length == 0 || host.IndexOfAny([';', ',', ' ', '*', '%', '\'']) >= 0 || !System.Text.Ascii.IsValid(host))
+            return null;
+        return $"{uri.Scheme}://{host}{(uri.IsDefaultPort ? "" : $":{uri.Port}")}";
+    }
 
     public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app) =>
         app.Use((context, next) =>

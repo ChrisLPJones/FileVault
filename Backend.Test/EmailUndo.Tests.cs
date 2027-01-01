@@ -119,6 +119,10 @@ namespace Backend.Test
             reset.StatusCode.Should().Be(HttpStatusCode.OK, await reset.Content.ReadAsStringAsync());
             (await LoginStatusAsync(email, "N3wPassword!")).Should().Be(HttpStatusCode.OK);
 
+            // The replaced address is told, without a link
+            var undone = _emails.Sent.Single(m => m.To == other && m.Subject.Contains("undone"));
+            undone.Body.Should().Contain("contact your FileVault administrator").And.NotContain("http").And.NotContain("token=");
+
             var again = await UndoAsync(token);
             again.StatusCode.Should().Be(HttpStatusCode.BadRequest);
             (await ReadJsonAsync(again)).GetProperty("error").GetString().Should().Be("This link is invalid or has expired.");
@@ -163,15 +167,134 @@ namespace Backend.Test
             await UserIdAsync(first);
         }
 
+        private async Task<HttpResponseMessage> SignUpAsync(string email) =>
+            await Anonymous(_app).PostAsJsonAsync("/user/register",
+                new UserModel { FirstName = "Core", LastName = "Tester", Email = email, Password = Password });
+
+        private async Task<int> AccountsAsync(string email) =>
+            Convert.ToInt32(await TestDatabase.ScalarAsync(Factory, "SELECT COUNT(*) FROM Users WHERE Email = @Email", ("@Email", email)));
+
         [Fact]
-        public async Task AnAddressTakenSince_Is409_ChangesNothing_AndKeepsTheLink()
+        public async Task SigningUpWithTheOldAddress_CreatesNothing_SendsNothing_AndTheUndoStillWorks()
         {
             var email = NewEmail();
             var other = NewEmail();
             var client = await NewUserAsync(_app, email);
             var token = await ChangeEmailAsync(client, email, other);
             var userId = await UserIdAsync(other);
+            var sent = _emails.Sent.Count(m => m.To == email);
+            var fresh = NewEmail();
+            TrackRegistered(fresh);
+
+            var response = await SignUpAsync(email.ToUpperInvariant());
+            var ordinary = await SignUpAsync(fresh);
+
+            response.StatusCode.Should().Be(ordinary.StatusCode);
+            (await response.Content.ReadAsStringAsync()).Should().Be(await ordinary.Content.ReadAsStringAsync());
+            (await AccountsAsync(email)).Should().Be(0);
+            await WaitForEmailAsync(fresh);
+            _emails.Sent.Count(m => m.To.Equals(email, StringComparison.OrdinalIgnoreCase)).Should().Be(sent);
+
+            (await UndoAsync(token)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await UserIdAsync(email)).Should().Be(userId);
+        }
+
+        private async Task WaitForEmailAsync(string to)
+        {
+            for (var i = 0; i < 100 && _emails.Sent.All(m => m.To != to); i++)
+                await Task.Delay(50);
+        }
+
+        [Fact]
+        public async Task AnAdministratorCannotCreateAnAccountWithAReservedAddress()
+        {
+            var email = NewEmail();
+            var adminEmail = NewEmail();
+            var client = await NewUserAsync(_app, email);
+            var admin = await NewUserAsync(_app, adminEmail);
+            await ExecuteSqlAsync("UPDATE Users SET IsAdmin = 1 WHERE Email = @Email", ("@Email", adminEmail));
+            await ChangeEmailAsync(client, email, NewEmail());
+
+            var response = await admin.PostAsJsonAsync("/admin/users",
+                new { firstName = "New", lastName = "User", email, password = Password });
+
+            response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await ReadJsonAsync(response)).GetProperty("error").GetString().Should().Be("Email already exists");
+            (await AccountsAsync(email)).Should().Be(0);
+        }
+
+        [Fact]
+        public async Task AnotherAccountCannotChangeToAReservedAddress_ButItsOwnerCan()
+        {
+            var email = NewEmail();
+            var other = NewEmail();
+            var client = await NewUserAsync(_app, email);
+            await ChangeEmailAsync(client, email, other);
+            var ownerId = await UserIdAsync(other);
+            var strangerEmail = NewEmail();
+            var stranger = await NewUserAsync(_app, strangerEmail);
+            var strangerId = await UserIdAsync(strangerEmail);
+            var sent = _emails.Sent.Count(m => m.To == email);
+
+            var request = await stranger.PostAsJsonAsync("/user/email/change", new { email, currentPassword = Password });
+
+            request.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await ReadJsonAsync(request)).GetProperty("pendingEmail").GetString().Should().Be(email);
+            // The stranger's notice to their own address is queued after anything for `email`
+            await WaitForEmailAsync(strangerEmail);
+            _emails.Sent.Count(m => m.To == email).Should().Be(sent);
+
+            // Even with a working link for it (made by hand), the change is refused
+            var token = new string('c', 43);
+            await ExecuteSqlAsync(@"UPDATE AccountTokens SET TokenHash = @Hash
+                WHERE UserId = @Id AND Purpose = 'change-email' AND UsedAt IS NULL",
+                ("@Id", strangerId), ("@Hash", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)))));
+            (await stranger.PostAsJsonAsync("/user/email/confirm", new { token })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await AccountsAsync(email)).Should().Be(0);
+
+            var owner = await LogInAsync(_app, other);
+            await ChangeEmailAsync(owner, other, email);
+            (await UserIdAsync(email)).Should().Be(ownerId);
+        }
+
+        [Fact]
+        public async Task TheAddressIsFreeAgain_WhenTheLinkExpires_OrIsEndedByUsingAnEarlierOne()
+        {
+            var first = NewEmail();
+            var second = NewEmail();
+            var third = NewEmail();
+            var client = await NewUserAsync(_app, first);
+            var firstLink = await ChangeEmailAsync(client, first, second);
+            await ChangeEmailAsync(client, second, third);
+
+            // Using the first link ends the one that held the second address
+            (await UndoAsync(firstLink)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await SignUpAsync(second)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await AccountsAsync(second)).Should().Be(1);
+
+            var email = NewEmail();
+            var other = NewEmail();
+            var another = await NewUserAsync(_app, email);
+            await ChangeEmailAsync(another, email, other);
+            await ExecuteSqlAsync("UPDATE AccountTokens SET ExpiresAt = DATEADD(minute, -1, SYSUTCDATETIME()) WHERE Email = @Email", ("@Email", email));
+            TrackRegistered(email);
+            (await SignUpAsync(email)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await AccountsAsync(email)).Should().Be(1);
+        }
+
+        [Fact]
+        public async Task AnAccountThatAlreadyHadTheAddress_Is409_ChangesNothing_AndKeepsTheLink()
+        {
+            var email = NewEmail();
+            var other = NewEmail();
+            var client = await NewUserAsync(_app, email);
+            var token = await ChangeEmailAsync(client, email, other);
+            var userId = await UserIdAsync(other);
+            // As if registered before addresses were reserved
+            const string expire = "UPDATE AccountTokens SET ExpiresAt = DATEADD(minute, @Minutes, SYSUTCDATETIME()) WHERE UserId = @Id AND Purpose = 'undo-email-change'";
+            await ExecuteSqlAsync(expire, ("@Id", userId), ("@Minutes", -1));
             await RegisterOnlyAsync(_app, email);
+            await ExecuteSqlAsync(expire, ("@Id", userId), ("@Minutes", 60));
 
             var response = await UndoAsync(token);
 

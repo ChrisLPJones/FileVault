@@ -512,6 +512,14 @@ BEGIN
 END
 GO
 
+-- Finds whether an undo link still reserves an address, without reading other rows
+IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'IX_AccountTokens_Email' AND object_id = OBJECT_ID('AccountTokens'))
+BEGIN
+    CREATE INDEX IX_AccountTokens_Email ON AccountTokens (Email) INCLUDE (UserId, Purpose, ExpiresAt, UsedAt);
+    PRINT 'Index "IX_AccountTokens_Email" created.';
+END
+GO
+
 ------------------------------------------------------------
 -- CHUNKED UPLOADS
 ------------------------------------------------------------

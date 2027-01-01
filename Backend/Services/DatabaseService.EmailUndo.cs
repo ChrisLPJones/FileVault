@@ -11,7 +11,33 @@ public partial class DatabaseServices
     public enum EmailUndoOutcome { Invalid, Taken, Restored }
 
     public record EmailUndoResult(EmailUndoOutcome Outcome, string? UserId = null,
-        string? RestoredEmail = null, string? ReplacedEmail = null);
+        string? RestoredEmail = null, string? ReplacedEmail = null, bool ReplacedWasVerified = false);
+
+    // While an undo link can still put an address back, that address counts as taken for every
+    // account but the link's own, so that nobody else can register it and make the undo fail.
+    // Everything that gives an account an address checks this while holding that address's lock
+    // (TakeEmailAddressLockAsync), which the change that stores the link holds for the old address.
+    private static async Task<bool> IsAddressReservedAsync(SqlConnection connection, SqlTransaction? transaction,
+        string email, string? exceptUserId)
+    {
+        await using var command = new SqlCommand(@"
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM AccountTokens WITH (INDEX (IX_AccountTokens_Email))
+                WHERE Email = @Email AND Purpose = @Purpose AND UsedAt IS NULL AND ExpiresAt > SYSUTCDATETIME()
+                  AND (@UserId IS NULL OR UserId <> @UserId)) THEN 1 ELSE 0 END", connection, transaction);
+        command.Parameters.AddWithValue("@Email", email);
+        command.Parameters.AddWithValue("@Purpose", AccountEmailService.UndoChangePurpose);
+        command.Parameters.Add("@UserId", System.Data.SqlDbType.UniqueIdentifier).Value =
+            exceptUserId == null ? DBNull.Value : Guid.Parse(exceptUserId);
+        return Convert.ToInt32(await command.ExecuteScalarAsync()) == 1;
+    }
+
+    public async Task<bool> IsAddressReservedAsync(string email, string exceptUserId)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        return await IsAddressReservedAsync(connection, null, email, exceptUserId);
+    }
 
     // Use an undo link: put its address back (confirmed), make the password unusable, end every
     // session, and drop the pending change, reset links and later undo links, in one transaction.
@@ -49,11 +75,17 @@ public partial class DatabaseServices
         await TakeEmailAddressLockAsync(connection, transaction, restored);
 
         // Users first, then the tokens, like the other writers
-        string? replaced;
-        await using (var read = new SqlCommand("SELECT Email FROM Users WITH (UPDLOCK) WHERE Id = @UserId", connection, transaction))
+        string? replaced = null;
+        var replacedVerified = false;
+        await using (var read = new SqlCommand("SELECT Email, EmailVerified FROM Users WITH (UPDLOCK) WHERE Id = @UserId", connection, transaction))
         {
             read.Parameters.AddWithValue("@UserId", userId);
-            replaced = await read.ExecuteScalarAsync() as string;
+            await using var reader = await read.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
+            {
+                replaced = reader.GetString(0);
+                replacedVerified = reader.GetBoolean(1);
+            }
         }
         if (replaced == null)
             return invalid;
@@ -108,6 +140,6 @@ public partial class DatabaseServices
         }
 
         await transaction.CommitAsync();
-        return new EmailUndoResult(EmailUndoOutcome.Restored, userId, restored, replaced);
+        return new EmailUndoResult(EmailUndoOutcome.Restored, userId, restored, replaced, replacedVerified);
     }
 }

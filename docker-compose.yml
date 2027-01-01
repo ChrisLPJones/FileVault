@@ -69,6 +69,7 @@ services:
       Hosted__ContactEmail: ${HOSTED_CONTACT_EMAIL:-}
       # Uploads are refused once the storage drive is this percent full (1-99; 0 = no limit; empty = 80)
       Storage__MaxDiskUsePercent: ${STORAGE_MAX_DISK_USE_PERCENT:-}
+      EmailChange__UndoDays: ${EMAIL_CHANGE_UNDO_DAYS:-3}
       # Links in emails point here
       App__FrontendUrl: ${FRONTEND_URL:-http://localhost:5173}
       # SMTP for password reset / email confirmation. Required in hosted mode (the API refuses to start without it);

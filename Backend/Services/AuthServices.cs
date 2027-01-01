@@ -153,7 +153,8 @@ namespace Backend.Services
         // Create a refresh token for the user in a new session (see Active sessions) and set it as an
         // httpOnly cookie, retiring any refresh token this browser already had. Used for sign-in;
         // rotation is RotateRefreshTokenAsync.
-        public async Task<Guid?> IssueRefreshTokenAsync(string userId, DatabaseServices db, HttpContext http)
+        public async Task<Guid?> IssueRefreshTokenAsync(string userId, DatabaseServices db, HttpContext http,
+            DatabaseServices.UserAuthState? seen = null)
         {
             var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
             var expiresAt = DateTime.UtcNow.Add(RefreshLifetime);
@@ -165,9 +166,9 @@ namespace Backend.Services
             var sessionId = await db.CreateSessionAsync(
                 userId, DeviceDescription.FromUserAgent(http.Request.Headers.UserAgent), ipAddress);
 
-            // Null means refused (the user is suspended or gone). Rotation doesn't come through here: it
+            // Null means refused (the user is suspended or gone, or changed since `seen` was read). Rotation doesn't come through here: it
             // consumes the old token and stores the new one in one transaction (RotateRefreshTokenAsync)
-            if (!await db.StoreRefreshTokenAsync(userId, sessionId, HashToken(token), expiresAt))
+            if (!await db.StoreRefreshTokenAsync(userId, sessionId, HashToken(token), expiresAt, seen))
                 return null;
 
             await FinishRefreshTokenAsync(userId, db, http, token, expiresAt);

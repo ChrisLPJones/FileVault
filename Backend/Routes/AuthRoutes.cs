@@ -113,6 +113,8 @@ namespace Backend.Routes
                 // strangers can't make its owner wait.
                 var account = FailureThrottle.NormaliseEmail(login.Identifier);
                 var known = await db.GetSignInAccountAsync(login.Identifier);
+                // Read before the password is checked: a reset or undo after that must not be signed past
+                var seen = new DatabaseServices.UserAuthState(true, known?.TokensValidAfter);
                 if (known != null && !string.Equals(known.Email.Trim(), login.Identifier.Trim(), StringComparison.OrdinalIgnoreCase))
                     known = null;
                 var browser = remembered.Find(http, known?.Id, known?.TokensValidAfter);
@@ -145,11 +147,17 @@ namespace Backend.Routes
                 // With two-factor on, the password only earns a short-lived challenge for POST /user/login/2fa
                 if ((await db.GetTwoFactorStateAsync(userRecord.Id.ToString()))?.Enabled == true)
                     return Results.Ok(new TwoFactorChallengeResponse(true,
-                        await twoFactor.CreateLoginChallengeAsync(userRecord.Id.ToString())));
+                        await twoFactor.CreateLoginChallengeAsync(userRecord.Id.ToString(), seen)));
 
-                // Null means the token was refused: suspended after the check above
-                if (await auth.IssueRefreshTokenAsync(userRecord.Id.ToString(), db, http) == null)
+                // Null means the token was refused: suspended after the check above, or the password
+                // changed since it was checked
+                if (await auth.IssueRefreshTokenAsync(userRecord.Id.ToString(), db, http, seen) == null)
                 {
+                    if (!(await db.GetUserAuthStateAsync(userRecord.Id.ToString())).Suspended)
+                    {
+                        securityLog.Log(SecurityEvent.LoginFailed, http, userRecord.Email);
+                        return Results.Json(new { error = "Invalid email or password" }, statusCode: 401);
+                    }
                     securityLog.Log(SecurityEvent.LoginSuspended, http, userRecord.Email);
                     return Results.Json(new { error = AuthServices.SuspendedMessage, suspended = true }, statusCode: 403);
                 }
@@ -300,6 +308,9 @@ namespace Backend.Routes
                 SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
+                // Read before the account and its password: the change is written only if nothing
+                // has ended the account's sessions since (a reset or an undone email change)
+                var seen = await db.GetUserAuthStateAsync(userId);
                 var account = await db.GetUserByUserId(userId);
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
@@ -312,11 +323,13 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = passwordError ?? "New password is required" });
 
                 // Looked up before the change, which ends what browsers remembered until now
-                var browser = remembered.Find(http, account.Id, (await db.GetUserAuthStateAsync(userId)).TokensValidAfter);
+                var browser = remembered.Find(http, account.Id, seen.TokensValidAfter);
 
                 // Ends every session and the access tokens issued so far (TokensValidAfter), then
                 // this client gets a fresh session and an access token issued after that moment
-                var result = await db.SetPasswordAndSignOutAsync(userId, auth.GeneratePasswordHash(request.NewPassword));
+                var hash = auth.GeneratePasswordHash(request.NewPassword);
+                var changedAt = DateTime.UtcNow;
+                var result = await db.SetPasswordAndSignOutAsync(userId, hash, seen: seen, changedAt: changedAt);
                 if (!result.Success)
                     return Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
                 tokenGate.Evict(userId);
@@ -327,9 +340,13 @@ namespace Backend.Routes
                 // A pending email change was started with the old password: drop it
                 await db.CancelPendingEmailChangeAsync(userId);
 
-                await auth.IssueRefreshTokenAsync(userId, db, http);
+                var session = await auth.IssueRefreshTokenAsync(userId, db, http,
+                    new DatabaseServices.UserAuthState(true, changedAt));
 
                 securityLog.Log(SecurityEvent.PasswordChanged, http, account.Email);
+                // Ended again already: no new access token for this client
+                if (session == null)
+                    return Results.Json(new { error = DatabaseServices.SessionEndedMessage }, statusCode: 401);
                 return Results.Ok(new { Success = "Password changed", Token = auth.GetJWTToken(account) });
             })
                 .WithTags("Account")
