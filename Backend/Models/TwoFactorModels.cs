@@ -21,5 +21,5 @@ namespace Backend.Models
     public record RecoveryCodesResponse(List<string> RecoveryCodes);
 
     // POST /user/2fa/enable: the recovery codes, and how many other sessions were signed out
-    public record TwoFactorEnabledResponse(List<string> RecoveryCodes, int OtherSessionsSignedOut);
+    public record TwoFactorEnabledResponse(List<string> RecoveryCodes, int OtherSessionsSignedOut, bool OtherSessionsFailed);
 }

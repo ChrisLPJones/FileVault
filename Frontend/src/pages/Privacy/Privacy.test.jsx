@@ -45,6 +45,20 @@ describe("Privacy page", () => {
         expect(screen.getByText(/Security log lines are not removed when an account is deleted/)).toBeInTheDocument();
     });
 
+    it("says the old email address is kept for 3 days after a change", async () => {
+        getSiteInfoAPI.mockResolvedValue(hosted());
+        renderPage();
+
+        expect(await screen.findByText(/the old one is kept for 3 days so the change can be undone/)).toBeInTheDocument();
+    });
+
+    it("takes the number of days the old address is kept from the site info", async () => {
+        getSiteInfoAPI.mockResolvedValue(hosted({ emailUndoDays: 7 }));
+        renderPage();
+
+        expect(await screen.findByText(/the old one is kept for 7 days so the change can be undone/)).toBeInTheDocument();
+    });
+
     it("uses the singular for one day", async () => {
         getSiteInfoAPI.mockResolvedValue(hosted({ inactiveDays: 2, warningDays: 1 }));
         renderPage();

@@ -57,6 +57,39 @@ public partial class DatabaseServices
         await command.ExecuteNonQueryAsync();
     }
 
+    // Delete expired tokens of every user and purpose, so the addresses on them aren't kept longer
+    // than their links. A change-of-address row also stays until it is 24 hours old: the daily limit
+    // and the cooldown count those (TryStoreEmailChangeTokenAsync). Rows are found first and then
+    // deleted one at a time by primary key, so no statement holds locks on more than one row and
+    // can't deadlock with the writers that lock a user's rows. Returns how many went.
+    public Task<int> DeleteExpiredAccountTokensAsync() => RetryOnDeadlockAsync(async () =>
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+
+        var ids = new List<int>();
+        await using (var find = new SqlCommand(@"
+            SELECT Id FROM AccountTokens
+            WHERE ExpiresAt < SYSUTCDATETIME()
+              AND (Purpose <> @ChangePurpose OR CreatedAt < DATEADD(hour, -24, SYSUTCDATETIME()))", connection))
+        {
+            find.Parameters.AddWithValue("@ChangePurpose", AccountEmailService.ChangePurpose);
+            await using var reader = await find.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                ids.Add(reader.GetInt32(0));
+        }
+
+        var deleted = 0;
+        await using var delete = new SqlCommand("DELETE AccountTokens FROM AccountTokens WITH (FORCESEEK) WHERE Id = @Id", connection);
+        var id = delete.Parameters.Add("@Id", System.Data.SqlDbType.Int);
+        foreach (var expired in ids)
+        {
+            id.Value = expired;
+            deleted += await delete.ExecuteNonQueryAsync();
+        }
+        return deleted;
+    });
+
     public record AccountTokenUse(string UserId, string? Email);
 
     // Atomically use a token: returns its user (and email) if it was unused and unexpired, else null

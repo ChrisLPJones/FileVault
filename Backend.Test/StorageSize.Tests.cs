@@ -34,8 +34,8 @@ namespace Backend.Test
                 var nulls = 0;
                 for (var i = 0; i < 3000; i++)
                 {
-                    var size = AdminRoutes.StorageBytesOnDisk(root);
-                    if (size == null || size < 1000)
+                    var (size, incomplete) = AdminRoutes.StorageBytesOnDisk(root);
+                    if (size == null || size < 1000 || incomplete)
                         nulls++;
                 }
                 stop = true;

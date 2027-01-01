@@ -42,8 +42,9 @@ namespace Backend.Models
     public record SiteInfoResponse(PrivacySiteInfo? Privacy);
 
     // Hosted mode's settings behind the privacy page. ContactEmail is left out when none is set;
-    // TrashRetentionDays is how long the recycle bin keeps deleted files; LoginLocation says whether a GeoIP database is installed (the admin page can show where a sign-in came from)
-    public record PrivacySiteInfo(int InactiveDays, int WarningDays, int TrashRetentionDays, bool LoginLocation,
+    // TrashRetentionDays is how long the recycle bin keeps deleted files; LoginLocation says whether a GeoIP database is installed (the admin page can show where a sign-in came from);
+    // EmailUndoDays is how long the link that undoes an email change works (and the old address is kept)
+    public record PrivacySiteInfo(int InactiveDays, int WarningDays, int TrashRetentionDays, bool LoginLocation, int EmailUndoDays,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ContactEmail);
 }

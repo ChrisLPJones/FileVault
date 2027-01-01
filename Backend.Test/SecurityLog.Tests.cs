@@ -621,7 +621,7 @@ namespace Backend.Test
             throw new TimeoutException($"No reset email to {to}");
         }
 
-        private static byte[] FromBase32(string value)
+        internal static byte[] FromBase32(string value)
         {
             const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
             var bytes = new List<byte>();

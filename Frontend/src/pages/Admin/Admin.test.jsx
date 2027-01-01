@@ -189,6 +189,31 @@ describe("Admin page", () => {
         expect(within(row("sam@example.com")).getByText(/Mar 12, 2026|12 Mar 2026/)).toBeInTheDocument();
     });
 
+    it("shows a waiting email change under the address, and nothing when there is none", async () => {
+        getAdminUsersAPI.mockResolvedValue([
+            { ...users[0], pendingEmail: null, pendingEmailExpiresAt: null },
+            { ...users[1], pendingEmail: "sam.new@example.com", pendingEmailExpiresAt: "2026-05-02T10:00:00Z" },
+        ]);
+        render(<Admin />);
+        await screen.findByText("alex@example.com");
+
+        expect(within(row("sam@example.com")).getByText("Waiting to confirm: sam.new@example.com")).toBeInTheDocument();
+        expect(within(row("alex@example.com")).queryByText(/Waiting to confirm/)).toBeNull();
+    });
+
+    it("says when the disk figure leaves folders out", async () => {
+        getAdminStatsAPI.mockResolvedValue({ ...stats, diskIncomplete: true });
+        const { unmount } = render(<Admin />);
+
+        expect(await screen.findByText(/2\.5 GB on disk, encrypted\. Some folders couldn't be read\./)).toBeInTheDocument();
+        unmount();
+
+        getAdminStatsAPI.mockResolvedValue({ ...stats, diskIncomplete: false });
+        render(<Admin />);
+        await screen.findByText("alex@example.com");
+        expect(screen.queryByText(/couldn't be read/)).toBeNull();
+    });
+
     it("shows login location beside the hosted columns, each under its own heading", async () => {
         getAdminStatsAPI.mockResolvedValue({ ...stats, mode: "hosted" });
         getAdminUsersAPI.mockResolvedValue([

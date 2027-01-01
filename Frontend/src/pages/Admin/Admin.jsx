@@ -284,10 +284,11 @@ export default function Admin() {
     const { users, stats } = data;
     const hosted = stats.mode === "hosted";
     const diskUsed = stats.diskTotalBytes != null && stats.diskFreeBytes != null ? stats.diskTotalBytes - stats.diskFreeBytes : null;
+    const onDisk = stats.storageBytesOnDisk != null ? `${formatBytes(stats.storageBytesOnDisk)} on disk, encrypted` : "Size of all files";
     const tiles = [
         ["Users", stats.userCount, `${stats.adminCount} admin${stats.adminCount === 1 ? "" : "s"}${stats.suspendedCount ? `, ${stats.suspendedCount} suspended` : ""}`],
         ["Files", stats.fileCount.toLocaleString(), `${stats.folderCount.toLocaleString()} folders`],
-        ["Stored", formatBytes(stats.totalStoredBytes), stats.storageBytesOnDisk != null ? `${formatBytes(stats.storageBytesOnDisk)} on disk, encrypted` : "Size of all files"],
+        ["Stored", formatBytes(stats.totalStoredBytes), stats.diskIncomplete ? `${onDisk}. Some folders couldn't be read.` : onDisk],
         ["Disk", diskUsed != null ? `${formatBytes(stats.diskFreeBytes)} free` : "Unknown",
             diskUsed != null ? `${formatBytes(diskUsed)} of ${formatBytes(stats.diskTotalBytes)} used` : "Couldn't read the disk",
             // The tile turns to a warning when uploads are being refused
@@ -368,6 +369,11 @@ export default function Admin() {
                                                         {user.suspendedAt && <span className="admin-badge suspended">Suspended</span>}
                                                     </div>
                                                     <div className="admin-muted admin-email">{user.email}</div>
+                                                    {user.pendingEmail && (
+                                                        <div className="admin-muted admin-email" title={`Link expires ${formatWhen(user.pendingEmailExpiresAt)}`}>
+                                                            Waiting to confirm: {user.pendingEmail}
+                                                        </div>
+                                                    )}
                                                     {!user.isAdmin && (
                                                         <RowActions
                                                             user={user}

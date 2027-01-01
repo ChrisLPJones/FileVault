@@ -27,7 +27,10 @@ namespace Backend.Models
         string? LastLoginRegion = null,
         bool LastLoginGeoFromDbIp = false, // true when the location came from DB-IP data (CC BY 4.0: show the attribution)
         DateTime? LastActiveAt = null, // last sign-in or use of the app
-        DateTime? RemovalDueAt = null); // hosted mode only: when the account will be removed for inactivity; null if exempt
+        DateTime? RemovalDueAt = null, // hosted mode only: when the account will be removed for inactivity; null if exempt
+        // A change of address waiting to be confirmed, or both null
+        string? PendingEmail = null,
+        DateTime? PendingEmailExpiresAt = null);
 
     // POST /admin/users. Validated like /user/register; the email counts as confirmed.
     public class AdminCreateUserRequest
@@ -90,5 +93,6 @@ namespace Backend.Models
         string Mode = "self-hosted", // "self-hosted" or "hosted"
         long? PermanentQuotaBytes = null, // hosted mode only, and only when it differs from DefaultQuotaBytes (the tier for new sign-ups)
         int? MaxDiskUsePercent = null, // null = the disk limit is off
-        bool DiskUploadsPaused = false); // the drive is past the limit, so uploads are refused
+        bool DiskUploadsPaused = false, // the drive is past the limit, so uploads are refused
+        bool DiskIncomplete = false); // part of the storage folder couldn't be read, so StorageBytesOnDisk is too low
 }

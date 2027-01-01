@@ -561,6 +561,51 @@ namespace Backend.Test
             (await RotateAsync(db, keyA, keyB)).exitCode.Should().Be(0);
         }
 
+        [Theory]
+        [InlineData("SQLServerCEIP", false, 1500, true)]   // the telemetry connection leaves in time
+        [InlineData("SQLServerCEIP", false, 60000, false)] // it stays
+        [InlineData("SQLServerCEIP", true, 60000, false)]  // something else is there too: refused at once
+        public async Task ATelemetryConnectionOnItsOwn_IsWaitedFor(string program, bool another, int closesAfterMs, bool rotates)
+        {
+            await using var db = await FreshDatabase.CreateAsync();
+            var (keyA, keyB) = (NewKey(), NewKey());
+            await using (var appA = App(db, keyA))
+                (await TestAccounts.CreateAsync(appA, "ceip")).Client.Dispose();
+            await WaitForNoOtherSessionsAsync(db);
+
+            async Task<SqlConnection> OpenAsync(string name)
+            {
+                var builder = new SqlConnectionStringBuilder(db.ConnectionString) { Pooling = false, ApplicationName = name };
+                var connection = new SqlConnection(builder.ConnectionString);
+                await connection.OpenAsync();
+                return connection;
+            }
+            await using var telemetry = await OpenAsync(program);
+            await using var other = another ? await OpenAsync("pretend-old-api") : null;
+            using var stop = new CancellationTokenSource();
+            var closing = Task.Run(async () =>
+            {
+                await Task.Delay(closesAfterMs, stop.Token);
+                await telemetry.CloseAsync();
+            });
+
+            var log = new List<string>();
+            var wait = TimeSpan.FromSeconds(another ? 60 : rotates ? 20 : 2);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var result = await MasterKeyRotation.RunAsync(db.ConnectionString, Convert.FromBase64String(keyA),
+                Convert.FromBase64String(keyB), new RotationOptions { TelemetryWait = wait }, log.Add);
+            timer.Stop();
+            stop.Cancel();
+            try { await closing; }
+            catch (OperationCanceledException) { }
+
+            result.Status.Should().Be(rotates ? RotationStatus.Rotated : RotationStatus.Refused, result.Message);
+            if (!rotates)
+                result.Message.Should().Contain("Other connections are open").And.Contain("SQLServerCEIP x1");
+            if (another)
+                timer.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30), "it doesn't wait");
+        }
+
         [Fact]
         public async Task UnreadableValues_AreListedAndRefused_OrSkippedOnRequest()
         {

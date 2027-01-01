@@ -229,7 +229,8 @@ namespace Backend.Test
                 notice = EmailsTo(email).Last();
             }
             notice.Subject.Should().Contain("changed");
-            notice.Body.Should().Contain(newEmail).And.NotContain("token=");
+            notice.Body.Should().Contain(newEmail).And.Contain("/undo-email-change?token=")
+                .And.NotContain("/cancel-email-change").And.NotContain("/confirm-email");
         }
 
         [Fact]

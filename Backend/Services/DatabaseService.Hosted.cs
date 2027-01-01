@@ -22,7 +22,10 @@ public partial class DatabaseServices
     // Record that the user signed in or is using the app, and cancel any removal warning. Written
     // at most about once an hour (the update does nothing when the last write is newer), so a
     // renewed access token costs no write most of the time.
-    public async Task TouchActivityAsync(string userId)
+    public Task TouchActivityAsync(string userId) =>
+        RetryOnDeadlockAsync(() => TouchActivityOnceAsync(userId));
+
+    private async Task TouchActivityOnceAsync(string userId)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();

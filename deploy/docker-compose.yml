@@ -17,7 +17,7 @@ x-app-password: &app-password ${MSSQL_APP_PASSWORD:?Set MSSQL_APP_PASSWORD in .e
 
 services:
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-latest@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
     environment:
       ACCEPT_EULA: "Y"
       # Developer edition (the image default) is not licensed for production
@@ -71,6 +71,7 @@ services:
       Hosted__ContactEmail: ${HOSTED_CONTACT_EMAIL:-}
       # Uploads are refused once the storage drive is this percent full (1-99; 0 = no limit; empty = 80)
       Storage__MaxDiskUsePercent: ${STORAGE_MAX_DISK_USE_PERCENT:-}
+      EmailChange__UndoDays: ${EMAIL_CHANGE_UNDO_DAYS:-3}
       # Links in emails point here
       App__FrontendUrl: ${FRONTEND_URL:-http://localhost:5173}
       # SMTP for password reset / email confirmation. Required in hosted mode (the API refuses to start without it);

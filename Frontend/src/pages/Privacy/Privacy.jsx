@@ -37,7 +37,7 @@ function Privacy() {
     // A self-hosted install has no privacy page: the usual not-found page
     if (!privacy) return <ErrorPage />;
 
-    const { inactiveDays, warningDays, trashRetentionDays, loginLocation, contactEmail } = privacy;
+    const { inactiveDays, warningDays, trashRetentionDays, loginLocation, emailUndoDays = 3, contactEmail } = privacy;
 
     return (
         <div className="auth-page">
@@ -68,7 +68,7 @@ function Privacy() {
                     </li>
                     <li>
                         For each device you are signed in on: a description of it (browser and operating system), its IP
-                        address and when it was last used. You can see these under Active sessions in Settings.
+                        address and when it was last used. You can see these under &quot;Where you&apos;re logged in&quot; in Settings.
                     </li>
                 </ul>
 
@@ -94,6 +94,7 @@ function Privacy() {
                         You can delete your account yourself under Settings. That removes your account, files, share
                         links and sign-in records. Security log lines are not removed when an account is deleted.
                     </li>
+                    <li>After you change your email address, the old one is kept for {days(emailUndoDays)} so the change can be undone.</li>
                     <li>Security log lines are kept for a limited time, then the server's log is rotated or cleared.</li>
                     <li>
                         Files you delete go to the recycle bin and are removed for good after {days(trashRetentionDays)}, or

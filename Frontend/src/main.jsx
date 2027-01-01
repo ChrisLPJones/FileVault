@@ -15,6 +15,7 @@ import ResetPassword from "./pages/ResetPassword/ResetPassword";
 import VerifyEmail from "./pages/VerifyEmail/VerifyEmail";
 import ConfirmEmailChange from "./pages/ConfirmEmailChange/ConfirmEmailChange";
 import CancelEmailChange from "./pages/CancelEmailChange/CancelEmailChange";
+import UndoEmailChange from "./pages/UndoEmailChange/UndoEmailChange";
 import Privacy from "./pages/Privacy/Privacy";
 import ProtectedRoute from "./components/ProtectedRoute";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
@@ -84,6 +85,10 @@ const router = createBrowserRouter([
             {
                 path: "cancel-email-change",
                 element: <CancelEmailChange />,
+            },
+            {
+                path: "undo-email-change",
+                element: <UndoEmailChange />,
             },
             {
                 // Hosted sites only (the page shows the not-found page on a self-hosted install)

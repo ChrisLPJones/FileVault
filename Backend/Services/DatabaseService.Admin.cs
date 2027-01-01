@@ -244,14 +244,22 @@ public partial class DatabaseServices
                    COALESCE(SUM(CASE WHEN f.IsDirectory = 0 THEN f.Size END), 0) AS BytesUsed,
                    COUNT(CASE WHEN f.IsDirectory = 0 THEN 1 END) AS FileCount,
                    u.IsPermanent, u.AvatarUpdatedAt, u.SuspendedAt, u.LastLoginIp,
-                   COALESCE(u.LastActiveAt, u.LastLogin, u.CreatedAt), u.InactivityWarnedAt
+                   COALESCE(u.LastActiveAt, u.LastLogin, u.CreatedAt), u.InactivityWarnedAt,
+                   p.Email AS PendingEmail, p.ExpiresAt AS PendingEmailExpiresAt
             FROM Users u
             LEFT JOIN Files f ON f.UserId = u.Id
+            -- The same row GetPendingEmailAsync reads, for every user at once
+            OUTER APPLY (SELECT TOP 1 Email, ExpiresAt FROM AccountTokens
+                         WHERE UserId = u.Id AND Purpose = @ChangePurpose AND UsedAt IS NULL
+                           AND ExpiresAt > SYSUTCDATETIME() AND Email IS NOT NULL
+                         ORDER BY CreatedAt DESC, Id DESC) p
             GROUP BY u.Id, u.FirstName, u.LastName, u.Email, u.CreatedAt, u.LastLogin, u.StorageQuota, u.IsAdmin,
-                     u.IsPermanent, u.AvatarUpdatedAt, u.SuspendedAt, u.LastLoginIp, u.LastActiveAt, u.InactivityWarnedAt
+                     u.IsPermanent, u.AvatarUpdatedAt, u.SuspendedAt, u.LastLoginIp, u.LastActiveAt, u.InactivityWarnedAt,
+                     p.Email, p.ExpiresAt
             ORDER BY u.CreatedAt, u.Email";
 
         await using var command = new SqlCommand(query, connection);
+        command.Parameters.AddWithValue("@ChangePurpose", AccountEmailService.ChangePurpose);
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -280,7 +288,9 @@ public partial class DatabaseServices
                 LastActiveAt: lastActive,
                 RemovalDueAt: hosted is { IsHosted: true } && lastActive is { } active
                     ? RemovalDueAt(hosted, isAdmin, isPermanent, suspendedAt != null, active, warnedAt)
-                    : null));
+                    : null,
+                PendingEmail: reader.IsDBNull(16) ? null : reader.GetString(16),
+                PendingEmailExpiresAt: reader.IsDBNull(17) ? null : DateTime.SpecifyKind(reader.GetDateTime(17), DateTimeKind.Utc)));
         }
 
         return users;
