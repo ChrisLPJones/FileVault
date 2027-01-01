@@ -17,7 +17,7 @@ const BreadCrumb = ({ collapsibleNav, isNavigationPaneOpen, setNavigationPaneOpe
   const breadCrumbRef = useRef(null);
   const foldersRef = useRef([]);
   const moreBtnRef = useRef(null);
-  const popoverRef = useDetectOutsideClick(() => {
+  const { ref: popoverRef } = useDetectOutsideClick(() => {
     setShowHiddenFolders(false);
   });
   const t = useTranslation();
@@ -136,7 +136,7 @@ const BreadCrumb = ({ collapsibleNav, isNavigationPaneOpen, setNavigationPaneOpe
       </div>
 
       {showHiddenFolders && (
-        <ul ref={popoverRef.ref} className="hidden-folders-container">
+        <ul ref={popoverRef} className="hidden-folders-container">
           {hiddenFolders.map((folder, index) => (
             <li
               key={index}

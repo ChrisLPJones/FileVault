@@ -1,14 +1,32 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getErrorMessage } from "../../api/api";
 import { meetsPasswordRules } from "../../utils/passwordRules";
 
-// A modal box over the page: closes with Escape, or Cancel. Content goes in children.
+const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]";
+
+// A modal box over the page: closes with Escape, or Cancel, and Tab stays inside it. Content goes in children.
 function Dialog({ title, onClose, children }) {
     const titleId = useId();
+    const dialogRef = useRef(null);
 
     useEffect(() => {
         const onKeyDown = (event) => {
             if (event.key === "Escape") onClose();
+            if (event.key !== "Tab") return;
+            const items = [...dialogRef.current.querySelectorAll(FOCUSABLE)];
+            const first = items[0];
+            const last = items[items.length - 1];
+            const outside = !dialogRef.current.contains(document.activeElement);
+            // Everything is disabled while saving: keep Tab from reaching the page behind
+            if (items.length === 0) {
+                event.preventDefault();
+            } else if (event.shiftKey && (outside || document.activeElement === first)) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && (outside || document.activeElement === last)) {
+                event.preventDefault();
+                first.focus();
+            }
         };
         document.addEventListener("keydown", onKeyDown);
         return () => document.removeEventListener("keydown", onKeyDown);
@@ -16,7 +34,7 @@ function Dialog({ title, onClose, children }) {
 
     return (
         <div className="admin-dialog-backdrop">
-            <div className="admin-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+            <div ref={dialogRef} className="admin-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
                 <h2 id={titleId}>{title}</h2>
                 {children}
             </div>

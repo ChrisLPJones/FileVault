@@ -17,10 +17,6 @@ export const getAdminStatsAPI = async () => (await api.get("/admin/stats")).data
 export const setUserQuotaAPI = (userId, quotaBytes) =>
     api.patch(`/admin/users/${encodeURIComponent(userId)}/quota`, { quotaBytes });
 
-// Grant or remove administrator rights. Removing them from the last administrator is a 409.
-export const setUserAdminAPI = (userId, isAdmin) =>
-    api.put(`/admin/users/${encodeURIComponent(userId)}/admin`, { isAdmin });
-
 // Create an account that works straight away (its email counts as confirmed).
 // 400 for an invalid name, email or password, 409 if the email is taken.
 export const createUserAPI = async ({ firstName, lastName, email, password, isAdmin = false, isPermanent = false, quotaBytes = null }) =>

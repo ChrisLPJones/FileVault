@@ -66,6 +66,21 @@ describe("Share page that can't be opened", () => {
         expect(screen.queryByText(/new link/)).toBeNull();
     });
 
+    it("doesn't blame the link when the server can't be reached", async () => {
+        getPublicShareAPI.mockRejectedValue({ isAxiosError: true, code: "ERR_NETWORK", message: "Network Error" });
+        render(
+            <MemoryRouter initialEntries={["/s/abc"]}>
+                <Routes>
+                    <Route path="/s/:token" element={<SharePage />} />
+                </Routes>
+            </MemoryRouter>
+        );
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the server");
+        expect(screen.getByRole("heading")).toHaveTextContent("Couldn't open the link");
+        expect(screen.queryByText(/new link/)).toBeNull();
+    });
+
     it("says to ask for a new link when it has gone", async () => {
         await openRefused(404, "Not found");
 

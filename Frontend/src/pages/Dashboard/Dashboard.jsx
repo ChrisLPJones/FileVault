@@ -31,7 +31,9 @@ function DashboardPage() {
     const [actions, setActions] = useState(0); // how many are still running
     const isLoading = firstLoad || actions > 0;
     const [files, setFiles] = useState([]);
+    const [listLoaded, setListLoaded] = useState(false); // until then an empty list says nothing about the folders
     const [error, setError] = useState(null);
+    const [listFailed, setListFailed] = useState(false); // the error came from loading the list: offer another try
     const { usage, refreshUsage } = useUsage();
     // The server's upload limit (the space left in the quota is checked when files are chosen)
     const maxFileSize = usage ? usage.maxFileBytes ?? usage.maxUploadBytes : DEFAULT_MAX_FILE_BYTES;
@@ -50,7 +52,9 @@ function DashboardPage() {
         latestRunner(async () => {
             if (!shown.current) return;
             const response = await getAllFilesAPI();
-            if (shown.current) setFiles(response.data);
+            if (!shown.current) return;
+            setFiles(response.data);
+            setListLoaded(true);
         })
     );
 
@@ -59,7 +63,11 @@ function DashboardPage() {
         shown.current = true;
 
         reloadFiles()
-            .catch((err) => shown.current && setError(getErrorMessage(err, "Could not load files")))
+            .catch((err) => {
+                if (!shown.current) return;
+                setError(getErrorMessage(err, "Could not load files"));
+                setListFailed(true);
+            })
             .finally(() => shown.current && setFirstLoad(false));
 
         return () => {
@@ -77,12 +85,16 @@ function DashboardPage() {
     const runAction = async (action, errorMessage) => {
         setActions((count) => count + 1);
         setError(null);
+        setListFailed(false);
+        let reloading = false;
         try {
             await action();
+            reloading = true;
             await reloadFiles();
         } catch (err) {
             console.error(err);
             setError(getErrorMessage(err, errorMessage));
+            setListFailed(reloading);
         } finally {
             setActions((count) => count - 1);
         }
@@ -131,6 +143,7 @@ function DashboardPage() {
         const failed = ids.filter((_, i) => results[i].status === "rejected");
         if (failed.length > 0) {
             updateFiles(failed, { isFavourite: !favourite });
+            setListFailed(false);
             setError(getErrorMessage(results.find((r) => r.status === "rejected").reason, "Could not update favourites"));
         }
     }, [updateFiles]);
@@ -147,6 +160,7 @@ function DashboardPage() {
 
     const handleDownload = async (filesToDownload) => {
         setError(null);
+        setListFailed(false);
         try {
             await downloadFile(filesToDownload);
             filesToDownload.forEach(handleOpened);
@@ -165,6 +179,11 @@ function DashboardPage() {
             {error && (
                 <div className="dashboard-error" role="alert">
                     <span>{error}</span>
+                    {listFailed && (
+                        <button type="button" className="dashboard-retry" onClick={refreshFiles}>
+                            Try again
+                        </button>
+                    )}
                     <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
                         ×
                     </button>
@@ -184,6 +203,7 @@ function DashboardPage() {
                 <FileActionsProvider value={fileActions}>
                     <FileManager
                         files={files}
+                        filesLoaded={listLoaded}
                         fileUploadConfig={fileUploadConfig}
                         isLoading={isLoading}
                         onCreateFolder={handleCreateFolder}

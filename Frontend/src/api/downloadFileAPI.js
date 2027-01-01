@@ -37,7 +37,11 @@ export const downloadFile = async (files) => {
     if (files.length === 0) return;
 
     if (files.length === 1 && !files[0].isDirectory) {
-        saveBlob(await fetchFileBlob(files[0]._id), files[0].name);
+        const blob = await fetchFileBlob(files[0]._id).catch(async (err) => {
+            await readBlobError(err);
+            throw err;
+        });
+        saveBlob(blob, files[0].name);
         return;
     }
 

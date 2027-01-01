@@ -290,10 +290,7 @@ export default function Admin() {
         ["Stored", formatBytes(stats.totalStoredBytes), stats.storageBytesOnDisk != null ? `${formatBytes(stats.storageBytesOnDisk)} on disk, encrypted` : "Size of all files"],
         ["Disk", diskUsed != null ? `${formatBytes(stats.diskFreeBytes)} free` : "Unknown",
             diskUsed != null ? `${formatBytes(diskUsed)} of ${formatBytes(stats.diskTotalBytes)} used` : "Couldn't read the disk",
-            // Uploads are refused past the limit; the tile turns to a warning when that is happening
-            stats.maxDiskUsePercent != null
-                ? `Uploads stop when the disk is ${stats.maxDiskUsePercent}% full${stats.diskUploadsPaused ? ". Uploads are paused." : "."}`
-                : null,
+            // The tile turns to a warning when uploads are being refused
             stats.diskUploadsPaused === true],
     ];
 
@@ -302,15 +299,21 @@ export default function Admin() {
             <h1 className="admin-title">Admin</h1>
 
             <section className="admin-stats" aria-label="Server totals">
-                {tiles.map(([label, value, detail, limitNote, warning]) => (
+                {tiles.map(([label, value, detail, warning]) => (
                     <div key={label} className={`admin-card admin-stat${warning ? " admin-stat-warning" : ""}`}>
                         <div className="admin-stat-label">{label}</div>
                         <div className="admin-stat-value">{value}</div>
                         <div className="admin-muted">{detail}</div>
-                        {limitNote && <div className={warning ? "admin-stat-limit warning" : "admin-stat-limit"}>{limitNote}</div>}
                     </div>
                 ))}
             </section>
+
+            {/* Uploads are refused past this. Outside the tiles, so the Disk tile doesn't stretch its row */}
+            {stats.maxDiskUsePercent != null && (
+                <p className={stats.diskUploadsPaused ? "admin-disk-limit admin-error" : "admin-disk-limit"}>
+                    Uploads stop when the disk is {stats.maxDiskUsePercent}% full.{stats.diskUploadsPaused && " Uploads are paused."}
+                </p>
+            )}
 
             <section className="admin-card" aria-labelledby="admin-users-heading">
                 <div className="admin-users-header">
@@ -360,7 +363,7 @@ export default function Admin() {
                                                 <div className="admin-person-text">
                                                     <div className="admin-name">
                                                         {`${user.firstName} ${user.lastName}`.trim()}
-                                                        {user.isAdmin && <span className="admin-badge">{user.suspendedAt ? "Admin (suspended)" : "Admin"}</span>}
+                                                        {user.isAdmin && <span className="admin-badge">Admin</span>}
                                                         {user.isPermanent && <span className="admin-badge permanent">Permanent</span>}
                                                         {user.suspendedAt && <span className="admin-badge suspended">Suspended</span>}
                                                     </div>
@@ -380,10 +383,10 @@ export default function Admin() {
                                         <td>{formatWhen(user.lastLogin)}</td>
                                         <td>
                                             {user.lastLoginIp ? (
-                                                <>
+                                                <div className="admin-location">
                                                     <div>{user.lastLoginIp}</div>
                                                     <div className="admin-muted">{formatLocation(user)}</div>
-                                                </>
+                                                </div>
                                             ) : (
                                                 <span className="admin-muted">Unknown</span>
                                             )}

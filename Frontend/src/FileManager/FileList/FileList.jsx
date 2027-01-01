@@ -6,6 +6,7 @@ import ContextMenu from "../../components/ContextMenu/ContextMenu";
 import { useDetectOutsideClick } from "../../hooks/useDetectOutsideClick";
 import useFileList from "./useFileList";
 import FilesHeader from "./FilesHeader";
+import { useFiles } from "../../contexts/FilesContext";
 import { useTranslation } from "../../contexts/TranslationProvider";
 import "./FileList.scss";
 
@@ -20,6 +21,7 @@ const FileList = ({
 }) => {
   const { currentPathFiles, sortConfig, setSortConfig } = useFileNavigation();
   const filesViewRef = useRef(null);
+  const { filesLoaded } = useFiles();
   const { activeLayout } = useLayout();
   const t = useTranslation();
 
@@ -79,7 +81,8 @@ const FileList = ({
           ))}
         </>
       ) : (
-        <div className="empty-folder">{t("folderEmpty")}</div>
+        // Nothing is said about the folder before a list has arrived
+        filesLoaded && <div className="empty-folder">{t("folderEmpty")}</div>
       )}
 
       <ContextMenu

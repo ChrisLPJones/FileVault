@@ -189,11 +189,31 @@ describe("Admin page", () => {
         expect(within(row("sam@example.com")).getByText(/Mar 12, 2026|12 Mar 2026/)).toBeInTheDocument();
     });
 
-    it("shows the disk limit on the Disk tile only when one is set", async () => {
+    it("shows login location beside the hosted columns, each under its own heading", async () => {
+        getAdminStatsAPI.mockResolvedValue({ ...stats, mode: "hosted" });
+        getAdminUsersAPI.mockResolvedValue([
+            { ...users[0], lastLoginCity: "Boxford", lastActiveAt: "2026-03-05T09:30:00Z", removalDueAt: null },
+        ]);
+        render(<Admin />);
+        await screen.findByText("alex@example.com");
+
+        const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+        const cells = within(row("alex@example.com")).getAllByRole("cell");
+        const under = (heading) => cells[headings.indexOf(heading)];
+        expect(cells).toHaveLength(headings.length);
+        expect(under("Login location")).toHaveTextContent("81.2.69.160Boxford, United Kingdom");
+        expect(under("Last active")).toHaveTextContent("2026");
+        expect(under("Removal due")).toHaveTextContent("Not removed");
+        expect(under("Files")).toHaveTextContent("42");
+    });
+
+    it("keeps the disk limit note out of the Disk tile", async () => {
         getAdminStatsAPI.mockResolvedValue({ ...stats, maxDiskUsePercent: 80, diskUploadsPaused: false });
         const { unmount } = render(<Admin />);
 
-        expect(await screen.findByText(/Uploads stop when the disk is 80% full/)).toBeInTheDocument();
+        const totals = await screen.findByRole("region", { name: "Server totals" });
+        expect(screen.getByText(/Uploads stop when the disk is 80% full/)).toBeInTheDocument();
+        expect(totals).not.toHaveTextContent("Uploads stop");
         expect(screen.queryByText(/Uploads are paused/)).not.toBeInTheDocument();
         unmount();
 
@@ -384,14 +404,14 @@ describe("Admin page", () => {
             expect(await screen.findByRole("status")).toHaveTextContent("sam@example.com is suspended");
         });
 
-        it("labels a suspended administrator as Admin (suspended)", async () => {
+        it("gives a suspended administrator one Suspended badge", async () => {
             getAdminUsersAPI.mockResolvedValue([users[0], { ...users[1], isAdmin: true, suspendedAt: "2026-05-01T10:00:00Z" }]);
             render(<Admin />);
             await screen.findByText("sam@example.com");
 
             const samRow = within(row("sam@example.com"));
-            expect(samRow.getByText("Admin (suspended)")).toBeInTheDocument();
-            expect(samRow.getByText("Suspended")).toBeInTheDocument();
+            expect(samRow.getByText("Admin")).toBeInTheDocument();
+            expect(samRow.getAllByText(/Suspended/i)).toHaveLength(1);
             expect(within(row("alex@example.com")).getByText("Admin")).toBeInTheDocument();
         });
 
@@ -411,6 +431,28 @@ describe("Admin page", () => {
 
             expect(await screen.findByRole("alert")).toHaveTextContent("There must always be at least one administrator");
             expect(getAdminUsersAPI).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe("dialog focus", () => {
+        it.each([
+            ["Set password", "New password"],
+            ["Delete account", /Type sam@example.com/],
+        ])("stays inside the %s dialog on Tab and Shift+Tab", async (action, field) => {
+            render(<Admin />);
+            await chooseAction("sam@example.com", action);
+            const dialog = screen.getByRole("dialog");
+            const input = within(dialog).getByLabelText(field);
+            const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+            expect(input).toHaveFocus();
+
+            // The submit button is still disabled, so Cancel is the only other stop
+            await userEvent.tab();
+            expect(cancel).toHaveFocus();
+            await userEvent.tab();
+            expect(input).toHaveFocus();
+            await userEvent.tab({ shift: true });
+            expect(cancel).toHaveFocus();
         });
     });
 

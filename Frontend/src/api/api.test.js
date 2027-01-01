@@ -485,3 +485,19 @@ describe("getErrorMessage", () => {
         expect(getErrorMessage(undefined)).toBe("Something went wrong");
     });
 });
+
+describe("getErrorMessage with the HTTP library's own errors", () => {
+    const axiosError = (code, message, response) => ({ isAxiosError: true, code, message, response });
+
+    it("words a timeout and a lost connection plainly", () => {
+        expect(getErrorMessage(axiosError("ECONNABORTED", "timeout of 120000ms exceeded"), "x"))
+            .toBe("The server took too long to answer. Please try again.");
+        expect(getErrorMessage(axiosError("ERR_NETWORK", "Network Error"), "x"))
+            .toBe("Can't reach the server. Check your connection and try again.");
+    });
+
+    it("uses the fallback for an error answer without a message", () => {
+        const error = axiosError("ERR_BAD_RESPONSE", "Request failed with status code 502", { status: 502, data: "<html>" });
+        expect(getErrorMessage(error, "Could not load files")).toBe("Could not load files");
+    });
+});

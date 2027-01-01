@@ -151,6 +151,7 @@ const RecycleBin = ({ onRefresh }) => {
                 <Checkbox
                   name={`bin-${item._id}`}
                   id={`bin-${item._id}`}
+                  label={`Select ${item.name}`}
                   checked={isSelected}
                   onChange={() => toggle(item._id)}
                   onClick={(e) => e.stopPropagation()}

@@ -36,7 +36,10 @@ export default function UploadDropZone({ permissions, triggerAction, droppedRef 
   // open it and leave the app. Only drags of files from the computer are touched.
   useEffect(() => {
     const stop = (e) => {
-      if (isOsFileDrag(e)) e.preventDefault();
+      if (!isOsFileDrag(e)) return;
+      // Nothing under the pointer took the drag (the viewer, say): don't show the copy cursor
+      if (e.type === "dragover" && !e.defaultPrevented) e.dataTransfer.dropEffect = "none";
+      e.preventDefault();
     };
     window.addEventListener("dragover", stop);
     window.addEventListener("drop", stop);

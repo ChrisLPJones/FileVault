@@ -183,7 +183,7 @@ const RenameAction = ({ filesViewRef, file, onRename, triggerAction }) => {
         heading={t("rename")}
         show={renameFileWarning}
         setShow={setRenameFileWarning}
-        dialogWidth={"25vw"}
+        dialogWidth={"max(25vw, min(340px, 94vw))"}
         closeButton={false}
       >
         <div className="fm-rename-folder-container" ref={warningModalRef}>

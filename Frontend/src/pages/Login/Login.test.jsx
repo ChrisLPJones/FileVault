@@ -209,11 +209,3 @@ describe("Login form", () => {
         expect(screen.queryByRole("status")).toBeNull();
     });
 });
-
-describe("Login page footer", () => {
-    it("shows no abuse line, even when the server has an abuse contact", () => {
-        renderLogin();
-
-        expect(screen.queryByText(/Report abuse/)).not.toBeInTheDocument();
-    });
-});

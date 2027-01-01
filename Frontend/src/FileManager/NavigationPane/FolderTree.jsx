@@ -8,8 +8,8 @@ import { useRecycleBin } from "../../contexts/RecycleBinContext";
 
 const FolderTree = ({ folder, onFileOpen }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [isActive, setIsActive] = useState(false);
   const { currentPath, setCurrentPath, onFolderChange } = useFileNavigation();
+  const isActive = currentPath === folder.path;
   const { term, clearSearch } = useSearch();
   const { isBinOpen, closeBin } = useRecycleBin();
   // The recycle bin and search results aren't in any folder, so none is highlighted then
@@ -18,7 +18,6 @@ const FolderTree = ({ folder, onFileOpen }) => {
   const handleFolderSwitch = () => {
     clearSearch(); // opening a folder from the tree ends a search
     closeBin(); // and leaves the recycle bin
-    setIsActive(true);
     onFileOpen(folder);
     setCurrentPath(folder.path);
     onFolderChange?.(folder.path);
@@ -30,14 +29,12 @@ const FolderTree = ({ folder, onFileOpen }) => {
   };
 
   useEffect(() => {
-    setIsActive(currentPath === folder.path); //Setting isActive to a folder if its path matches currentPath
-
     // Open this folder when the current folder is anywhere inside it (a deep link or a search
     // result can open a folder several levels down)
     if (folder.path && currentPath.startsWith(`${folder.path}/`)) {
       setIsOpen(true);
     }
-  }, [currentPath]);
+  }, [currentPath, folder.path]);
 
   if (folder.subDirectories.length > 0) {
     return (

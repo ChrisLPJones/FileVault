@@ -220,6 +220,7 @@ const FileItem = ({
           <Checkbox
             name={file.name}
             id={file.name}
+            label={`Select ${file.name}`}
             checked={fileSelected}
             className={`selection-checkbox ${checkboxClassName}`}
             onChange={handleCheckboxChange}

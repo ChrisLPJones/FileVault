@@ -90,6 +90,30 @@ describe("DetailsPane", () => {
         expect(await screen.findByRole("alert")).toHaveTextContent("This video format can't be played in your browser.");
     });
 
+    it("says so when the browser can't play an audio file", async () => {
+        URL.createObjectURL = vi.fn(() => "blob:test");
+        URL.revokeObjectURL = vi.fn();
+        renderPane({ ...file, name: "song.flac", size: 2000 });
+
+        await waitFor(() => expect(document.querySelector("audio")).toBeTruthy());
+        fireEvent.error(document.querySelector("audio"));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("This audio format can't be played in your browser.");
+    });
+
+    it("warns when a video has no picture the browser can show, and keeps the player", async () => {
+        URL.createObjectURL = vi.fn(() => "blob:test");
+        URL.revokeObjectURL = vi.fn();
+        renderPane({ ...file, name: "iphone.mov", size: 2000 });
+
+        await waitFor(() => expect(document.querySelector("video")).toBeTruthy());
+        // jsdom has no decoder: videoWidth is 0, as for a codec the browser can't show
+        fireEvent.loadedMetadata(document.querySelector("video"));
+
+        expect(await screen.findByText(/No picture\?/)).toBeInTheDocument();
+        expect(document.querySelector("video")).toBeTruthy();
+    });
+
     it("stars the file", async () => {
         const actions = renderPane();
         await userEvent.click(screen.getByRole("button", { name: "Add to favourites" }));

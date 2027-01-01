@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { FiLogOut, FiSettings, FiShield } from "react-icons/fi";
+import { FiFileText, FiLogOut, FiSettings, FiShield } from "react-icons/fi";
 import { logout } from "../api/api";
 import Avatar from "./Avatar";
 import { useUserProfile } from "../hooks/useUserProfile";
+import { useSiteInfo } from "../hooks/useSiteInfo";
 import "./UserMenu.css";
 
 // Button that opens a menu with the account's name, Settings and Log out.
@@ -14,6 +15,7 @@ import "./UserMenu.css";
 export default function UserMenu({ children, className = "", title }) {
     const [open, setOpen] = useState(false);
     const user = useUserProfile();
+    const { privacy } = useSiteInfo(); // only a hosted site has a privacy page
     const containerRef = useRef(null);
     const buttonRef = useRef(null);
     const menuRef = useRef(null);
@@ -151,6 +153,17 @@ export default function UserMenu({ children, className = "", title }) {
                         <FiSettings aria-hidden="true" />
                         Settings
                     </Link>
+                    {privacy && (
+                        <Link
+                            to="/privacy"
+                            role="menuitem"
+                            className={`user-menu-item ${pathname === "/privacy" ? "current" : ""}`}
+                            onClick={close}
+                        >
+                            <FiFileText aria-hidden="true" />
+                            Privacy
+                        </Link>
+                    )}
                     <button
                         type="button"
                         role="menuitem"
