@@ -248,7 +248,7 @@ public partial class DatabaseServices
             FROM Users u
             LEFT JOIN Files f ON f.UserId = u.Id
             GROUP BY u.Id, u.FirstName, u.LastName, u.Email, u.CreatedAt, u.LastLogin, u.StorageQuota, u.IsAdmin,
-                     u.IsPermanent, u.AvatarUpdatedAt, u.SuspendedAt, u.LastLoginIp, u.LastActiveAt, u.InactivityWarnedAt, u.CreatedAt
+                     u.IsPermanent, u.AvatarUpdatedAt, u.SuspendedAt, u.LastLoginIp, u.LastActiveAt, u.InactivityWarnedAt
             ORDER BY u.CreatedAt, u.Email";
 
         await using var command = new SqlCommand(query, connection);

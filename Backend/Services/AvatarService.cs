@@ -5,7 +5,7 @@ namespace Backend.Services;
 
 // Profile pictures: validated by content, encrypted like stored files, kept in StorageRoot/avatars.
 // They don't count towards the storage quota.
-public class AvatarService(IConfiguration config, FileEncryption encryption, ILogger<AvatarService> logger)
+public class AvatarService(IConfiguration config, FileEncryption encryption, DiskSpace disk, ILogger<AvatarService> logger)
 {
     public const long MaxBytes = 2 * 1024 * 1024; // 2 MB (the frontend resizes to 256x256 first)
 
@@ -52,6 +52,9 @@ public class AvatarService(IConfiguration config, FileEncryption encryption, ILo
         var mimeType = DetectImageType(header.AsSpan(0, headerLength));
         if (mimeType == null)
             return new HttpReturnResult(false, "Profile pictures must be PNG, JPEG or WebP images");
+
+        if (disk.Check(file.Length) is { } full)
+            return full;
 
         Directory.CreateDirectory(_avatarDirectory);
         var path = AvatarPath(userId);

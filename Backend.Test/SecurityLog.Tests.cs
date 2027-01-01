@@ -29,7 +29,8 @@ namespace Backend.Test
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
             public bool IsEnabled(LogLevel logLevel) => true;
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-                sink.Enqueue((category, formatter(state, exception)));
+                // With the exception, as the console prints it
+                sink.Enqueue((category, exception == null ? formatter(state, exception) : $"{formatter(state, exception)}\n{exception}"));
         }
     }
 

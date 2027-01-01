@@ -3,6 +3,7 @@ using Backend.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Data.SqlClient;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using System.Text;
@@ -13,6 +14,24 @@ namespace Backend
     public partial class Program
     {
         private static void Main(string[] args)
+        {
+            try
+            {
+                Run(args);
+            }
+            // A setting or database state this app refuses to start on is explained in one line. Only
+            // when the app itself is the program (tests want the exception), and only for refusals thrown
+            // by this app's own code, so that any other failure keeps its stack trace.
+            catch (InvalidOperationException ex) when (
+                System.Reflection.Assembly.GetEntryAssembly() == typeof(Program).Assembly &&
+                ex.TargetSite?.DeclaringType?.Assembly == typeof(Program).Assembly)
+            {
+                Console.Error.WriteLine($"FileVault did not start: {ex.Message}");
+                Environment.ExitCode = 1;
+            }
+        }
+
+        private static void Run(string[] args)
         {
             // Operator command, run instead of the web app: dotnet Backend.dll rotate-master-key [options]
             if (args is ["rotate-master-key", ..])
@@ -42,17 +61,19 @@ namespace Backend
                     "ConnectionStrings:DefaultConnection is not set. Copy appsettings.Development.example.json " +
                     "to appsettings.Development.json, or set the ConnectionStrings__DefaultConnection environment variable.");
 
-            if (FileEncryption.ParseMasterKey(builder.Configuration["Encryption:MasterKey"]) == null)
+            var parsedKey = FileEncryption.ParseMasterKey(builder.Configuration["Encryption:MasterKey"]);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(parsedKey); // only checked here
+            if (parsedKey == null)
                 throw new InvalidOperationException(
                     "Encryption:MasterKey must be a base64-encoded 32-byte key (e.g. openssl rand -base64 32). " +
                     "Set it in appsettings.Development.json or the Encryption__MasterKey environment variable. " +
                     "Keep it safe: stored files can't be decrypted without it.");
 
-            // Allow request bodies up to the configured upload limit (plus room for the multipart wrapper)
-            var maxRequestBytes = FileServices.MaxUploadBytes(builder.Configuration) + 1024 * 1024;
-            builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = maxRequestBytes);
+            // Request bodies are small unless the route says otherwise (uploads, upload chunks, profile
+            // pictures and lists of IDs; see RequestLimits). The server answers 413 to a larger one.
+            builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = RequestLimits.DefaultBodyBytes);
             builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(form =>
-                form.MultipartBodyLengthLimit = maxRequestBytes);
+                form.MultipartBodyLengthLimit = RequestLimits.MaxUploadRequestBytes(builder.Configuration));
 
             // Inject Services
             builder.Services.AddCors(options => {
@@ -152,6 +173,7 @@ namespace Backend
             });
 
             builder.Services.AddSingleton<FileEncryption>();
+            builder.Services.AddSingleton<DatabaseHealth>();
             builder.Services.AddScoped<FileServices>();
             // Read from config when first needed (and forced below at start-up), so a bad setting stops the API
             builder.Services.AddSingleton<DiskSpace>();
@@ -217,10 +239,18 @@ namespace Backend
                         OnTokenValidated = async context =>
                         {
                             var services = context.HttpContext.RequestServices;
-                            if (context.Principal == null ||
-                                !await services.GetRequiredService<AccessTokenGate>()
-                                    .IsAcceptedAsync(context.Principal, services.GetRequiredService<DatabaseServices>()))
-                                context.Fail("The access token is no longer valid");
+                            try
+                            {
+                                if (context.Principal == null ||
+                                    !await services.GetRequiredService<AccessTokenGate>()
+                                        .IsAcceptedAsync(context.Principal, services.GetRequiredService<DatabaseServices>()))
+                                    context.Fail("The access token is no longer valid");
+                            }
+                            // (InvalidOperationException: no free connection in the pool)
+                            catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+                            {
+                                throw new DatabaseUnavailableException(ex);
+                            }
                         },
                         OnChallenge = context =>
                         {
@@ -291,8 +321,16 @@ namespace Backend
                 // By default only loopback proxies are trusted; the proxy is usually another container
                 forwarded.KnownIPNetworks.Clear();
                 forwarded.KnownProxies.Clear();
+                // (Empty entries: the compose files pass TRUSTED_PROXY through even when it isn't set)
                 foreach (var proxy in app.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [])
-                    forwarded.KnownProxies.Add(System.Net.IPAddress.Parse(proxy));
+                {
+                    if (string.IsNullOrWhiteSpace(proxy))
+                        continue;
+                    if (!System.Net.IPAddress.TryParse(proxy.Trim(), out var address))
+                        throw new InvalidOperationException(
+                            $"ForwardedHeaders:KnownProxies (TRUSTED_PROXY) must be IP addresses, but one is \"{proxy}\".");
+                    forwarded.KnownProxies.Add(address);
+                }
                 if (hostedOptions.IsHosted && forwarded.KnownProxies.Count == 0)
                     app.Logger.LogWarning("Hosted mode with ForwardedHeaders enabled but no ForwardedHeaders:KnownProxies: X-Forwarded-For is accepted from any sender, " +
                         "so anyone who can reach the API directly can fake their address and dodge the per-IP limits. Set KnownProxies to the proxy's address, " +
@@ -307,10 +345,14 @@ namespace Backend
             // (After UseCors so the browser can still read the error.)
             app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
             {
-                var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
-                if (error is AppLockTimeoutException)
+                var feature = context.Features.Get<IExceptionHandlerFeature>();
+                var error = feature?.Error;
+                // The route's pattern, never the path: a path can hold a share link's token
+                var route = (feature?.Endpoint as RouteEndpoint)?.RoutePattern.RawText ?? "(no route)";
+                if (error is AppLockTimeoutException or DatabaseUnavailableException)
                 {
-                    app.Logger.LogError(error, "Timed out on {Method} {Path}", context.Request.Method, context.Request.Path);
+                    app.Logger.LogError(error, "{Problem} on {Method} {Route}",
+                        error is AppLockTimeoutException ? "Timed out" : "Database unavailable", context.Request.Method, route);
                     context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     context.Response.Headers.RetryAfter = "5";
                     await context.Response.WriteAsJsonAsync(new { error = "The server is busy. Please try again in a moment." });
@@ -323,7 +365,7 @@ namespace Backend
                     await context.Response.WriteAsJsonAsync(new { error = "The request is too large." });
                     return;
                 }
-                app.Logger.LogError(error, "Unhandled error on {Method} {Path}", context.Request.Method, context.Request.Path);
+                app.Logger.LogError(error, "Unhandled error on {Method} {Route}", context.Request.Method, route);
 
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 await context.Response.WriteAsJsonAsync(new { error = "An internal error has occurred" });

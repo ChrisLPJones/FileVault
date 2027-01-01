@@ -92,7 +92,7 @@ public class ChunkedUploadService(
                 $"Not enough storage space: {FileServices.FormatBytes(usage.Quota - usage.Used - pendingBytes)} free of {FileServices.FormatBytes(usage.Quota)}")
             { StatusCode = 413 };
 
-        var diskError = await fs.CheckDiskAsync(request.Size);
+        var diskError = fs.CheckDisk(request.Size);
         if (diskError != null)
             return diskError;
 
@@ -124,7 +124,8 @@ public class ChunkedUploadService(
             return new HttpReturnResult(false, $"Chunk index must be between 0 and {upload.ChunkCount - 1}");
 
         var expected = upload.ChunkLength(index);
-        var diskError = await fs.CheckDiskAsync(expected);
+        // A chunk sent again replaces the one already on the drive, so it takes no more space
+        var diskError = fs.CheckDisk(HasChunk(upload, index) ? 0 : expected);
         if (diskError != null)
             return diskError;
 
@@ -173,17 +174,15 @@ public class ChunkedUploadService(
 
 
 
-    private List<int> ReceivedChunks(UploadRecord upload)
+    // Whether the whole chunk is on the drive
+    private bool HasChunk(UploadRecord upload, int index)
     {
-        var received = new List<int>();
-        for (var i = 0; i < upload.ChunkCount; i++)
-        {
-            var file = new FileInfo(ChunkPath(upload, i));
-            if (file.Exists && file.Length == NonceSize + TagSize + upload.ChunkLength(i))
-                received.Add(i);
-        }
-        return received;
+        var file = new FileInfo(ChunkPath(upload, index));
+        return file.Exists && file.Length == NonceSize + TagSize + upload.ChunkLength(index);
     }
+
+    private List<int> ReceivedChunks(UploadRecord upload) =>
+        Enumerable.Range(0, upload.ChunkCount).Where(i => HasChunk(upload, i)).ToList();
 
     public async Task<ServiceResult<UploadStatus>> GetStatusAsync(Guid uploadId, DatabaseServices db, string userId)
     {
@@ -235,7 +234,7 @@ public class ChunkedUploadService(
 
             // The drive may have filled up since the upload started; the chunks are already on disk,
             // and assembling the file briefly needs about the same again
-            var diskError = await fs.CheckDiskAsync(upload.Size);
+            var diskError = fs.CheckDisk(upload.Size);
             if (diskError != null)
             {
                 await db.ReleaseUploadAsync(upload.Id);

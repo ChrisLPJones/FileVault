@@ -368,11 +368,16 @@ namespace Backend.Test
             (HttpMethod.Post, "/trash/restore", "ids"),
         ];
 
-        private static Task<HttpResponseMessage> SendIdsAsync(HttpClient client, (HttpMethod method, string url, string property) route, string[] ids) =>
-            client.SendAsync(new HttpRequestMessage(route.method, route.url)
+        private static Task<HttpResponseMessage> SendIdsAsync(HttpClient client, (HttpMethod method, string url, string property) route, string[] ids)
+        {
+            var request = new HttpRequestMessage(route.method, route.url)
             {
                 Content = JsonContent.Create(new Dictionary<string, string[]> { [route.property] = ids })
-            });
+            };
+            // A refused body isn't sent, so the client can't hit a closed connection while still writing
+            request.Headers.ExpectContinue = true;
+            return client.SendAsync(request);
+        }
 
         private static string[] NewIds(int count) => Enumerable.Range(0, count).Select(_ => Guid.NewGuid().ToString()).ToArray();
 

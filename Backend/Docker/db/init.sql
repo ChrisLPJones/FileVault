@@ -782,3 +782,15 @@ BEGIN
     PRINT 'Table "MasterKeyState" created.';
 END
 GO
+
+------------------------------------------------------------
+-- ACCOUNTS CREATED BY AN ADMINISTRATOR (added to existing databases too)
+------------------------------------------------------------
+-- They don't count towards the site-wide sign-up limits (Hosted:MaxSignupsPerHour/Day). Accounts
+-- from before this column count as sign-ups.
+IF COL_LENGTH('Users', 'CreatedByAdmin') IS NULL
+BEGIN
+    ALTER TABLE Users ADD CreatedByAdmin BIT NOT NULL CONSTRAINT DF_Users_CreatedByAdmin DEFAULT 0;
+    PRINT 'Column "Users.CreatedByAdmin" added.';
+END
+GO

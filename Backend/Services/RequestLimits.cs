@@ -8,6 +8,12 @@ public static class RequestLimits
     private const string ItemsKey = "Limits:MaxItemsPerRequest";
     private const string AccountKey = "Limits:MaxItemsPerAccount";
 
+    // The largest request body of a route that doesn't set its own limit
+    public const long DefaultBodyBytes = 1024 * 1024;
+
+    // A single-request upload: the configured file limit plus room for the multipart wrapper
+    public static long MaxUploadRequestBytes(IConfiguration config) => FileServices.MaxUploadBytes(config) + DefaultBodyBytes;
+
     public static int MaxIds(IConfiguration config) => config.GetValue(IdsKey, 10_000);
 
     // The largest body of a request that lists IDs, so that a huge one isn't parsed. At least 1 MB,

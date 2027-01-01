@@ -32,6 +32,26 @@ namespace Backend.Test
         public void Guard_AcceptsAnFvTestDatabase() =>
             TestDatabaseGuard.AssertTestDatabase(ConnectionStringFor("FvTest_x"));
 
+        // Runs the cleanup's own query with the age limits moved into the future, so that every database it
+        // may pick is listed, and changes nothing
+        [Fact]
+        public async Task StaleCleanup_CanOnlyPickFvTestDatabases()
+        {
+            var everyAge = FreshDatabase.StaleDatabasesSql.Replace(", -1, GETDATE())", ", 1, GETDATE())");
+            var picked = new List<string>();
+            await using (var connection = new SqlConnection(
+                new SqlConnectionStringBuilder(TestEnvironment.ConnectionString) { InitialCatalog = "master" }.ConnectionString))
+            {
+                await connection.OpenAsync();
+                await using var command = new SqlCommand(everyAge, connection);
+                await using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    picked.Add(reader.GetString(0));
+            }
+
+            picked.Should().NotBeEmpty().And.OnlyContain(name => name.StartsWith(TestDatabaseGuard.Prefix, StringComparison.OrdinalIgnoreCase));
+        }
+
         [Fact]
         public async Task BackgroundCleanupFalse_ExecuteAsyncReturnsWithoutRunningCleanup()
         {

@@ -199,11 +199,31 @@ jobs:
             [ "$code" != 0 ] && [ "$code" != timeout ] || { echo "::error::frontend accepted API_URL=$bad"; exit 1; }
           done
 
-  # Runs only for a version tag such as v1.2.3 (pushed to the repository), after everything above passed
+  # Only for a version tag such as v1.2.3 whose commit is on master
+  release-check:
+    name: Check the release tag
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+
+    steps:
+      # Only vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease publishes; any other v* tag fails here
+      - name: Check the tag is a version
+        run: |
+          echo "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "::error::tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH[-prerelease]; nothing published"; exit 1; }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Check the tagged commit is on master
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "::error::tag $GITHUB_REF_NAME is not on master; nothing published"; exit 1; }
+
+  # Builds and pushes each image under a tag for the commit only. The version tags are added by
+  # "release" once all three are there, so one failed build can't leave a partial release.
   publish:
     name: Publish images
-    needs: [backend, frontend, docker]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [backend, frontend, docker, release-check]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -220,11 +240,6 @@ jobs:
             context: ./Backend/Docker/db
 
     steps:
-      # Only vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease publishes; any other v* tag fails here
-      - name: Check the tag is a version
-        run: |
-          echo "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "::error::tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH[-prerelease]; nothing published"; exit 1; }
-
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -235,12 +250,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # v1.2.3 -> 1.2.3 and latest; a pre-release such as v1.2.3-rc.1 gets only its own tag
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
-          tags: type=semver,pattern={{version}}
+          tags: type=sha,format=long
+          flavor: latest=false
 
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
@@ -249,3 +264,31 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  # v1.2.3 -> 1.2.3 and latest; a pre-release such as v1.2.3-rc.1 gets only its own tag
+  release:
+    name: Tag the release
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add the version tags
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          for image in filevault-api filevault-frontend filevault-db-init; do
+            repo="ghcr.io/${OWNER,,}/$image"
+            tags=(--tag "$repo:$version")
+            case "$version" in *-*) ;; *) tags+=(--tag "$repo:latest") ;; esac
+            docker buildx imagetools create "${tags[@]}" "$repo:sha-$GITHUB_SHA"
+          done

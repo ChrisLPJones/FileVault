@@ -1,4 +1,5 @@
 using Backend.Models;
+using Microsoft.Data.SqlClient;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
@@ -177,8 +178,23 @@ namespace Backend.Services
         // inactivity clock); written at most about hourly. Then hand the browser its new cookie.
         private async Task FinishRefreshTokenAsync(string userId, DatabaseServices db, HttpContext http, string token, DateTime expiresAt)
         {
-            await db.TouchActivityAsync(userId);
+            await BestEffortAsync(http, () => db.TouchActivityAsync(userId));
             http.Response.Cookies.Append(RefreshCookieName, token, RefreshCookieOptions(http, expiresAt));
+        }
+
+        // For bookkeeping after the new token is committed: failing the request now would lose the
+        // new cookie, and the old one, used again later, would sign every session out
+        private static async Task BestEffortAsync(HttpContext http, Func<Task> write)
+        {
+            try
+            {
+                await write();
+            }
+            catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+            {
+                http.RequestServices.GetRequiredService<ILogger<AuthServices>>()
+                    .LogError(ex, "Couldn't record that a session was used");
+            }
         }
 
         // The session the request's refresh cookie belongs to, or null without a known cookie
@@ -257,7 +273,7 @@ namespace Backend.Services
                     if (await db.ReplaceSessionTokenWithinGraceAsync(use.UserId, use.SessionId.Value, HashToken(newToken),
                             newExpiresAt, use.UserTokensValidAfter))
                     {
-                        await db.TouchSessionAsync(use.SessionId.Value, DeviceDescription.IpAddress(http));
+                        await BestEffortAsync(http, () => db.TouchSessionAsync(use.SessionId.Value, DeviceDescription.IpAddress(http)));
                         await FinishRefreshTokenAsync(use.UserId, db, http, newToken, newExpiresAt);
                         return (rejoining, false);
                     }
@@ -269,12 +285,8 @@ namespace Backend.Services
             if (!use.Stored)
                 return (null, false);
 
-            var user = await db.GetUserByUserId(use.UserId);
-            if (user == null)
-                return (null, false);
-
             await FinishRefreshTokenAsync(use.UserId, db, http, newToken, newExpiresAt);
-            return (user, false);
+            return (use.User, false);
         }
 
         // Revoke the refresh token in the request's cookie (logout)

@@ -282,7 +282,7 @@ namespace Backend.Routes
                     lastModified: new DateTimeOffset(DateTime.SpecifyKind(avatar.UpdatedAt, DateTimeKind.Utc)));
             })
                 .WithSummary("A user's profile picture (admins only)")
-                .Produces(200, contentType: "image/png")
+                .Produces(200, contentType: "image/png", additionalContentTypes: ["image/jpeg", "image/webp"])
                 .Produces<ErrorResponse>(403)
                 .Produces<ErrorResponse>(404);
 
@@ -340,7 +340,9 @@ namespace Backend.Routes
                 // Uploads and deletes run while this counts: a file or folder that vanishes between being
                 // listed and being measured is skipped, it doesn't make the whole figure unavailable
                 long total = 0;
-                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                // Every file counts, hidden ones too. A folder that can't be read makes the figure
+                // unavailable rather than too low.
+                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = 0 };
                 foreach (var file in root.EnumerateFiles("*", options))
                 {
                     try { total += file.Length; }

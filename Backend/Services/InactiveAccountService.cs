@@ -1,20 +1,5 @@
 namespace Backend.Services;
 
-// Hosted mode only: warns, then removes, accounts that haven't been used for Hosted:InactiveDays
-// (30). "Used" means signed in or had the app open (see DatabaseServices.TouchActivityAsync).
-// Administrator, permanent and suspended accounts are skipped.
-//
-// Two phases per run:
-//  1. Warn: accounts inactive for InactiveDays - WarningDays are picked and, if email is set up,
-//     a confirmed address is emailed. An account is marked warned only after the mail server took
-//     its message, so a failure, a shutdown or a database error at any point leaves it unmarked and
-//     never removed unwarned (at worst the email is sent twice). An address that was never confirmed
-//     is not mailed (it could be anyone's): those accounts are marked straight away.
-//  2. Remove: accounts inactive for InactiveDays that were warned at least WarningDays ago, so
-//     everyone gets at least WarningDays of notice, even on the day hosted mode is first turned on.
-//     Each is checked again inside the delete transaction, so someone who signed in meanwhile is
-//     kept. An account with a confirmed address is only removed once the mail server took its warning.
-// Each phase handles at most Hosted:MaxRemovalsPerRun accounts per run.
 // Counts removals in the last 24 hours (in memory, per process) for Hosted:MaxRemovalsPerDay
 public class RemovalTracker
 {
@@ -39,6 +24,21 @@ public class RemovalTracker
     }
 }
 
+// Hosted mode only: warns, then removes, accounts that haven't been used for Hosted:InactiveDays
+// (30). "Used" means signed in or had the app open (see DatabaseServices.TouchActivityAsync).
+// Administrator, permanent and suspended accounts are skipped.
+//
+// Two phases per run:
+//  1. Warn: accounts inactive for InactiveDays - WarningDays are picked and, if email is set up,
+//     a confirmed address is emailed. An account is marked warned only after the mail server took
+//     its message, so a failure, a shutdown or a database error at any point leaves it unmarked and
+//     never removed unwarned (at worst the email is sent twice). An address that was never confirmed
+//     is not mailed (it could be anyone's): those accounts are marked straight away.
+//  2. Remove: accounts inactive for InactiveDays that were warned at least WarningDays ago, so
+//     everyone gets at least WarningDays of notice, even on the day hosted mode is first turned on.
+//     Each is checked again inside the delete transaction, so someone who signed in meanwhile is
+//     kept. An account with a confirmed address is only removed once the mail server took its warning.
+// Each phase handles at most Hosted:MaxRemovalsPerRun accounts per run.
 public class InactiveAccountService(
     DatabaseServices db,
     RemovalTracker tracker,

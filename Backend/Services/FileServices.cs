@@ -32,8 +32,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
     }
 
     // Returns a 507 if the server's drive is too full to take `incoming` more bytes (see DiskSpace)
-    public Task<HttpReturnResult?> CheckDiskAsync(long incoming) =>
-        disk.CheckAsync(incoming);
+    public HttpReturnResult? CheckDisk(long incoming) => disk.Check(incoming);
 
     public static readonly string[] DefaultFolderNames = ["Documents", "Pictures", "Music", "Videos"];
 
@@ -150,7 +149,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         if (quotaError != null)
             return quotaError;
 
-        var diskError = await CheckDiskAsync(file.Length);
+        var diskError = CheckDisk(file.Length);
         if (diskError != null)
             return diskError;
 
@@ -650,7 +649,7 @@ public class FileServices(IConfiguration config, FileEncryption encryption, ILog
         if (quotaError != null)
             return quotaError;
 
-        var diskError = await CheckDiskAsync(bytes);
+        var diskError = CheckDisk(bytes);
         if (diskError != null)
             return diskError;
 

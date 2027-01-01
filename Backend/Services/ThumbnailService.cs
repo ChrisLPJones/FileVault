@@ -8,7 +8,7 @@ namespace Backend.Services;
 // Small previews of image files for the grid view. Made the first time one is asked for (so
 // files uploaded before thumbnails existed get one too), then kept encrypted like avatars in
 // StorageRoot/thumbnails. They don't count towards the quota and are deleted with the file.
-public class ThumbnailService(IConfiguration config, FileEncryption encryption, ILogger<ThumbnailService> logger)
+public class ThumbnailService(IConfiguration config, FileEncryption encryption, DiskSpace disk, ILogger<ThumbnailService> logger)
 {
     public const int MaxDimension = 256;                         // longest side, in pixels
     public const long DefaultMaxSourceBytes = 50L * 1024 * 1024; // bigger images get no thumbnail
@@ -119,6 +119,10 @@ public class ThumbnailService(IConfiguration config, FileEncryption encryption, 
                 await db.SaveThumbnailAsync(file.Guid, null, null, null);
                 return;
             }
+
+            // Nothing is recorded, so it is made when there is room again
+            if (disk.Check(thumbnail.Length) != null)
+                return;
 
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var (dataKey, wrappedKey) = encryption.CreateDataKey(KeyId(file.Guid));

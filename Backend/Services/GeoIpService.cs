@@ -16,6 +16,7 @@ public sealed class GeoIpService
     private readonly Source? _country;
     private readonly ILogger<GeoIpService> _logger;
     private int _loggedCityFailure;
+    private int _loggedCountryFailure;
 
     public GeoIpService(string? databasePath, ILogger<GeoIpService> logger, TimeSpan? recheckInterval = null,
         string? cityDatabasePath = null)
@@ -78,7 +79,9 @@ public sealed class GeoIpService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "GeoIP lookup failed");
+            // e.g. not a Country database: every lookup would fail the same way
+            if (Interlocked.Exchange(ref _loggedCountryFailure, 1) == 0)
+                _logger.LogWarning(ex, "GeoIP country lookup failed (logged once)");
         }
         return null;
     }
@@ -121,9 +124,10 @@ public sealed class GeoIpService
         private readonly TimeSpan _recheckInterval;
         private readonly object _gate = new();
 
-        private DatabaseReader? _reader;
+        // Read without the lock
+        private volatile DatabaseReader? _reader;
         private DateTime _loadedWriteTime;
-        private DateTime _lastCheck = DateTime.MinValue;
+        private long _lastCheck; // UTC ticks, 0 before the first check
         private bool _loggedProblem;
 
         private Source(string path, TimeSpan recheckInterval, ILogger logger)
@@ -142,17 +146,23 @@ public sealed class GeoIpService
             return _reader;
         }
 
+        private bool CheckedRecently(long now)
+        {
+            var last = Volatile.Read(ref _lastCheck);
+            return last != 0 && now - last < _recheckInterval.Ticks;
+        }
+
         private void Refresh()
         {
-            var now = DateTime.UtcNow;
-            if (_lastCheck != DateTime.MinValue && now - _lastCheck < _recheckInterval)
+            var now = DateTime.UtcNow.Ticks;
+            if (CheckedRecently(now))
                 return;
 
             lock (_gate)
             {
-                if (_lastCheck != DateTime.MinValue && now - _lastCheck < _recheckInterval)
+                if (CheckedRecently(now))
                     return;
-                _lastCheck = now;
+                Volatile.Write(ref _lastCheck, now);
 
                 try
                 {

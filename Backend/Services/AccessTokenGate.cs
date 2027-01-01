@@ -27,12 +27,13 @@ public sealed class AccessTokenGate(IMemoryCache cache, IConfiguration config)
     public void Evict(string userId)
     {
         // Bump first: a read that started before this can no longer cache its (stale) answer
-        _generations.AddOrUpdate(userId, 1, (_, g) => g + 1);
+        Interlocked.Increment(ref _evictions);
         cache.Remove(CacheKey(userId));
     }
 
-    // Per-user count of Evict calls (one small entry per evicted user)
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _generations = new();
+    // Count of Evict calls, for any user: evictions are rare, so a read that overlaps another
+    // user's just isn't cached
+    private long _evictions;
 
     public async Task<bool> IsAcceptedAsync(ClaimsPrincipal principal, DatabaseServices db)
     {
@@ -63,10 +64,15 @@ public sealed class AccessTokenGate(IMemoryCache cache, IConfiguration config)
         if (cache.TryGetValue(CacheKey(userId), out DatabaseServices.UserAuthState? cached) && cached != null)
             return cached;
 
-        var generation = _generations.GetValueOrDefault(userId);
+        var before = Interlocked.Read(ref _evictions);
         var state = await read();
-        if (_generations.GetValueOrDefault(userId) == generation)
+        if (Interlocked.Read(ref _evictions) == before)
+        {
             cache.Set(CacheKey(userId), state, time);
+            // An eviction between the check and the Set had nothing to remove yet
+            if (Interlocked.Read(ref _evictions) != before)
+                cache.Remove(CacheKey(userId));
+        }
         return state;
     }
 }

@@ -5,6 +5,10 @@ namespace Backend.Models
 
     public record ErrorResponse(string Error);
 
+    // POST /user/verify-email: PasswordReset is true when confirming also made the account the first
+    // administrator and replaced its password, so it has to be chosen with "Forgot password"
+    public record VerifyEmailResponse(string Success, bool PasswordReset);
+
     public record TokenResponse(string Success);
 
     public record TokenUpdateResponse(string Success, string Token);
