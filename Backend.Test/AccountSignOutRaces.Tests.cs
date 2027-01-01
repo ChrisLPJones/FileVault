@@ -191,6 +191,52 @@ namespace Backend.Test
             }
         }
 
+        // A time read before waiting for the row would be older than a token issued during the wait,
+        // and that token would outlive the sign-out
+        [Theory]
+        [InlineData("password")]
+        [InlineData("suspend")]
+        [InlineData("cancel-email-change")]
+        public async Task SigningOutEverywhere_TakesItsTimeAfterWaitingForTheUsersRow(string action)
+        {
+            var account = await TestAccounts.CreateAsync(_factory, "raceclock");
+            try
+            {
+                using var scope = _factory.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<DatabaseServices>();
+                var connectionString = _factory.Services.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection");
+                TestDatabaseGuard.AssertTestDatabase(connectionString!);
+                await using var holder = new Microsoft.Data.SqlClient.SqlConnection(connectionString);
+                await holder.OpenAsync();
+                await using var tran = (Microsoft.Data.SqlClient.SqlTransaction)await holder.BeginTransactionAsync();
+                await using (var lockUser = new Microsoft.Data.SqlClient.SqlCommand(
+                    "SELECT 1 FROM Users WITH (UPDLOCK, ROWLOCK) WHERE Id = @Id", holder, tran))
+                {
+                    lockUser.Parameters.AddWithValue("@Id", account.UserId);
+                    await lockUser.ExecuteScalarAsync();
+                }
+
+                Task signOut = action switch
+                {
+                    "password" => db.SetPasswordAndSignOutAsync(account.UserId, "not-a-real-hash"),
+                    "suspend" => db.SetSuspendedAsync(account.UserId, true),
+                    _ => db.CancelEmailChangeAndSignOutAsync(account.UserId)
+                };
+                await Task.Delay(500);
+                signOut.IsCompleted.Should().BeFalse("it must wait for the user's row");
+                var released = DateTime.UtcNow;
+                await tran.CommitAsync();
+                await signOut;
+
+                (await db.GetUserAuthStateAsync(account.UserId)).TokensValidAfter.Should().BeOnOrAfter(released);
+            }
+            finally
+            {
+                await TestDatabase.ExecuteAsync(_factory, "UPDATE Users SET SuspendedAt = NULL, TokensValidAfter = NULL WHERE Id = @Id", ("@Id", account.UserId));
+                await account.Client.CleanUpAccountAsync();
+            }
+        }
+
         [Fact]
         public async Task RevokingSessions_WhileTheSameUserRefreshesAndLogsIn_NeverFails()
         {

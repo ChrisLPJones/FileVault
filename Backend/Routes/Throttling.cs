@@ -46,7 +46,8 @@ namespace Backend.Routes
 
         // After a new password: clear the account's counts of failed sign-ins and passwords, and those
         // of this browser if it is remembered. The counts of wrong codes are cleared only when the
-        // password came by email or from an administrator (codes): otherwise whoever knows the password
+        // password came by email or from an administrator (codes), and so is the count of password
+        // changes made while signed in: otherwise whoever knows the password
         // could change it between rounds of guessing codes. Other remembered browsers' counts are left
         // behind: what they remembered ended with the old password.
         public static void ResetSignInLimits(HttpContext http, string userId, string email, bool codes, string? browserId = null)
@@ -61,6 +62,7 @@ namespace Backend.Routes
                 throttle.Reset(ThrottleBucket.TwoFactor, userId);
                 throttle.Reset(ThrottleBucket.TwoFactor, SignInCountKey(userId, browserId));
                 throttle.Reset(ThrottleBucket.ConfirmCode, userId);
+                throttle.Reset(ThrottleBucket.PasswordChange, userId);
             }
         }
 

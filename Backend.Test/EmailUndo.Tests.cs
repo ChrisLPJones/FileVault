@@ -129,6 +129,39 @@ namespace Backend.Test
         }
 
         [Fact]
+        public async Task AResetLinkForAnAddressTheAccountNoLongerHas_IsRefused()
+        {
+            var email = NewEmail();
+            var other = NewEmail();
+            var client = await NewUserAsync(_app, email);
+            var token = await ChangeEmailAsync(client, email, other);
+            (await UndoAsync(token)).StatusCode.Should().Be(HttpStatusCode.OK);
+            var userId = await UserIdAsync(email);
+
+            // A reset link asked for just before the undo and stored just after it, and one with no address
+            async Task<HttpResponseMessage> ResetWithLinkForAsync(char letter, string? address)
+            {
+                var link = new string(letter, 43);
+                await ExecuteSqlAsync(@"INSERT INTO AccountTokens (UserId, Purpose, TokenHash, Email, ExpiresAt)
+                    VALUES (@Id, 'reset-password', @Hash, NULLIF(@Email, ''), DATEADD(hour, 1, SYSUTCDATETIME()))",
+                    ("@Id", userId), ("@Hash", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(link)))), ("@Email", address ?? ""));
+                return await Anonymous(_app).PostAsJsonAsync("/user/reset-password", new { token = link, newPassword = "N3wPassword!" });
+            }
+            async Task<object?> HashAsync() =>
+                await TestDatabase.ScalarAsync(Factory, "SELECT PasswordHash FROM Users WHERE Id = @Id", ("@Id", userId));
+            var before = await HashAsync();
+
+            var refused = await ResetWithLinkForAsync('e', other);
+            refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            (await ReadJsonAsync(refused)).GetProperty("error").GetString().Should()
+                .Be("This reset link is invalid or has expired. Please ask for a new one.");
+            (await HashAsync()).Should().Be(before);
+
+            (await ResetWithLinkForAsync('f', null)).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await ResetWithLinkForAsync('g', email.ToUpperInvariant())).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        [Fact]
         public async Task TheFirstLink_SurvivesAFurtherChangeAndAPasswordReset_AndEndsTheLaterLinks()
         {
             var first = NewEmail();

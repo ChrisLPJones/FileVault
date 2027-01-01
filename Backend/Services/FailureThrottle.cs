@@ -10,7 +10,8 @@ public enum ThrottleBucket
     TwoFactor,       // wrong codes at the second sign-in step, per account (or remembered browser)
     ConfirmPassword, // wrong current passwords while signed in, per account
     ConfirmCode,     // wrong authenticator codes while signed in, per account
-    AddressEmail     // emails sent to one address, per address and purpose
+    AddressEmail,    // emails sent to one address, per address and purpose
+    PasswordChange   // password changes made while signed in (successful ones), per account
 }
 
 // Counts failed attempts (and emails sent) per key, in memory. The two sign-in buckets make each
@@ -34,6 +35,7 @@ public sealed class FailureThrottle(IConfiguration config, TimeProvider clock)
     public static (string Name, int Limit, int WindowSeconds) Settings(ThrottleBucket bucket) => bucket switch
     {
         ThrottleBucket.ConfirmPassword or ThrottleBucket.ConfirmCode => ("confirm-failures", 10, 900),
+        ThrottleBucket.PasswordChange => ("password-changes", 5, 3600),
         _ => ("address-email", 5, 3600),
     };
 

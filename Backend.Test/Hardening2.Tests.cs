@@ -1417,6 +1417,7 @@ namespace Backend.Test
         [InlineData("email")]
         [InlineData("confirm-failures")]
         [InlineData("address-email")]
+        [InlineData("password-changes")]
         [InlineData("user-zip")]
         [InlineData("user-copy")]
         [InlineData("user-restore")]

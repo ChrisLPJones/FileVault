@@ -176,6 +176,7 @@ public partial class DatabaseServices
 
         // Users first, like every other writer (rotation locks the user's row before its refresh
         // tokens), so the two can't deadlock
+        var now = await LockUserAndReadClockAsync(connection, transaction, userId);
         await using var command = new SqlCommand(@"
             UPDATE Users SET TokensValidAfter = @Now WHERE Id = @UserId;
             UPDATE AccountTokens SET UsedAt = SYSUTCDATETIME()
@@ -186,7 +187,7 @@ public partial class DatabaseServices
         command.Parameters.AddWithValue("@UserId", userId);
         command.Parameters.AddWithValue("@Change", AccountEmailService.ChangePurpose);
         command.Parameters.AddWithValue("@Cancel", AccountEmailService.CancelChangePurpose);
-        command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = DateTime.UtcNow;
+        command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = now;
         await command.ExecuteNonQueryAsync();
 
         await transaction.CommitAsync();

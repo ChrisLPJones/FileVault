@@ -335,6 +335,56 @@ namespace Backend.Test
         }
     }
 
+    public class PasswordChangeLimitTests(WebApplicationFactory<Program> factory) : IntegrationTestBase(factory)
+    {
+        [Fact]
+        public async Task ChangesPastTheLimit_Are429_UntilAPasswordFromOutsideClearsTheCount()
+        {
+            var logs = new CapturingLoggerProvider();
+            var app = WithHost(builder => builder.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs)), Factory);
+            var email = NewEmail();
+            var adminEmail = NewEmail();
+            var client = await NewUserAsync(app, email);
+            var admin = await NewUserAsync(app, adminEmail);
+            await ExecuteSqlAsync("UPDATE Users SET IsAdmin = 1 WHERE Email = @Email", ("@Email", adminEmail));
+            var userId = (await TestDatabase.ScalarAsync(Factory, "SELECT Id FROM Users WHERE Email = @Email", ("@Email", email)))!.ToString()!;
+            var password = Password;
+
+            async Task<HttpResponseMessage> ChangeAsync(string current)
+            {
+                var next = password == Password ? "N3wPassword!" : Password;
+                var response = await client.PostAsJsonAsync("/user/password", new { currentPassword = current, newPassword = next });
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    password = next;
+                    client.DefaultRequestHeaders.Authorization =
+                        new AuthenticationHeaderValue("Bearer", (await ReadJsonAsync(response)).GetProperty("token").GetString());
+                    // The new token carries exactly the moment stored, so it is accepted
+                    (await client.GetAsync("/user/info")).StatusCode.Should().Be(HttpStatusCode.OK);
+                }
+                return response;
+            }
+
+            // Wrong current passwords don't count against it
+            for (var i = 0; i < 6; i++)
+                (await ChangeAsync("wrong-Passw0rd")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            for (var i = 0; i < 5; i++)
+                (await ChangeAsync(password)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var limited = await ChangeAsync(password);
+            limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter!.Delta!.Value.Should().BeGreaterThan(TimeSpan.Zero);
+            (await ReadJsonAsync(limited)).GetProperty("error").GetString().Should()
+                .StartWith("Too many attempts. Please try again later, or "); // how to get back in
+            logs.Messages.Select(m => m.Message).Should().Contain($"FV_SECURITY event=rate_limited user={email} ip=-");
+
+            (await admin.PutAsJsonAsync($"/admin/users/{userId}/password", new { password = "Adm1nSetPassword" }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            client = await LogInAsync(app, email, "Adm1nSetPassword");
+            (await ChangeAsync("Adm1nSetPassword")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+    }
+
     public class AdminPendingEmailTests(WebApplicationFactory<Program> factory)
         : IntegrationTestBase(factory, ("RateLimiting:email:PermitLimit", "1000"))
     {
