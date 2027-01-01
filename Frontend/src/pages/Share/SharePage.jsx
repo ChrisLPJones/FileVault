@@ -16,6 +16,7 @@ function SharePage() {
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState(null);
     const [busy, setBusy] = useState(false); // refused for now (429), the link itself is fine
+    const [unreachable, setUnreachable] = useState(false); // no answer or a server fault, not a bad link
     const [details, setDetails] = useState(null);
     const [password, setPassword] = useState("");
     const [unlocking, setUnlocking] = useState(false);
@@ -32,6 +33,7 @@ function SharePage() {
             .catch((err) => {
                 if (cancelled) return;
                 setBusy(err.response?.status === 429);
+                setUnreachable(!err.response || err.response.status >= 500);
                 setLoadError(err.response?.status === 404
                     ? "This link doesn't exist or has expired."
                     : getErrorMessage(err, "Could not open this link"));
@@ -81,10 +83,10 @@ function SharePage() {
         if (loadError) {
             return (
                 <>
-                    <h1 className="auth-title">{busy ? "Link busy" : "Link unavailable"}</h1>
+                    <h1 className="auth-title">{busy ? "Link busy" : unreachable ? "Couldn't open the link" : "Link unavailable"}</h1>
                     <div className="auth-alert auth-alert-top danger" role="alert">{loadError}</div>
                     <p className="auth-switch">
-                        {busy ? "Wait a moment, then reload the page" : "Ask the person who shared it for a new link"}, or{" "}
+                        {busy || unreachable ? "Wait a moment, then reload the page" : "Ask the person who shared it for a new link"}, or{" "}
                         <Link to="/login">log in to FileVault</Link>.
                     </p>
                 </>

@@ -199,5 +199,13 @@ export const logout = () => {
 };
 
 // Best human-readable message for a failed request
-export const getErrorMessage = (error, fallback = "Something went wrong") =>
-    error?.response?.data?.error || error?.message || fallback;
+export const getErrorMessage = (error, fallback = "Something went wrong") => {
+    if (error?.response?.data?.error) return error.response.data.error;
+    // The HTTP library's own wording ("timeout of 120000ms exceeded", "Network Error") means nothing to the user
+    if (error?.isAxiosError) {
+        if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") return "The server took too long to answer. Please try again.";
+        if (!error.response) return "Can't reach the server. Check your connection and try again.";
+        return fallback;
+    }
+    return error?.message || fallback;
+};

@@ -51,6 +51,7 @@ const DetailsPaneSlot = ({ enabled, ...props }) => {
 
 const FileManager = ({
   files,
+  filesLoaded = true,
   fileUploadConfig,
   isLoading,
   onCreateFolder,
@@ -120,7 +121,7 @@ const FileManager = ({
     >
       <Loader loading={isLoading} />
       <TranslationProvider language={language}>
-        <FilesProvider filesData={files} onError={onError}>
+        <FilesProvider filesData={files} filesLoaded={filesLoaded} onError={onError}>
           <FileNavigationProvider initialPath={initialPath} onFolderChange={onFolderChange}>
             <SelectionProvider
               onDownload={onDownload}
@@ -198,6 +199,7 @@ const FileManager = ({
                         setNavigationPaneOpen={setNavigationPaneOpen}
                       />
                       <FileList
+                        isLoading={isLoading}
                         onCreateFolder={onCreateFolder}
                         onRename={onRename}
                         onFileOpen={onFileOpen}
@@ -255,6 +257,7 @@ FileManager.propTypes = {
       size: PropTypes.number,
     })
   ).isRequired,
+  filesLoaded: PropTypes.bool,
   fileUploadConfig: PropTypes.shape({
     url: urlValidator,
     headers: PropTypes.objectOf(PropTypes.string),

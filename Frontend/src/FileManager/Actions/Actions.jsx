@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import Modal from "../../components/Modal/Modal";
 import DeleteAction from "./Delete/Delete.action";
 import UploadFileAction from "./UploadFile/UploadFile.action";
@@ -18,7 +17,6 @@ const Actions = ({
   permissions,
   droppedRef,
 }) => {
-  const [activeAction, setActiveAction] = useState(null);
   const t = useTranslation();
 
   // Triggers all the keyboard shortcuts based actions
@@ -42,12 +40,13 @@ const Actions = ({
           }}
         />
       ),
-      width: "35%",
+      // A share of the screen, but never so narrow on a phone that the buttons don't fit
+      width: "max(35%, min(360px, 94vw))",
     },
     delete: {
       title: t("delete"),
       component: <DeleteAction triggerAction={triggerAction} onDelete={onDelete} />,
-      width: "25%",
+      width: "max(25%, min(340px, 94vw))",
     },
     share: {
       title: t("share"),
@@ -56,13 +55,8 @@ const Actions = ({
     },
   };
 
-  useEffect(() => {
-    if (triggerAction.isActive) {
-      setActiveAction(actionTypes[triggerAction.actionType]);
-    } else {
-      setActiveAction(null);
-    }
-  }, [triggerAction.isActive]);
+  // Worked out on each render, so an open dialog always has the current props
+  const activeAction = triggerAction.isActive ? actionTypes[triggerAction.actionType] : null;
 
   if (activeAction) {
     return (

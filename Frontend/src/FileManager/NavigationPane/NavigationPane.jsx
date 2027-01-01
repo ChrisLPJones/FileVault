@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useMemo } from "react";
 import FolderTree from "./FolderTree";
 import { getParentPath } from "../../utils/getParentPath";
 import { useFiles } from "../../contexts/FilesContext";
@@ -15,42 +15,30 @@ import { useSelection } from "../../contexts/SelectionContext";
 import "./NavigationPane.scss";
 
 const NavigationPane = ({ onFileOpen, compact = false, onToggleCompact }) => {
-  const [foldersTree, setFoldersTree] = useState([]);
-  const { files } = useFiles();
+  const { files, filesLoaded } = useFiles();
   const t = useTranslation();
   const { isBinOpen, openBin } = useRecycleBin();
   const { setSelectedFiles } = useSelection();
   const navigate = useNavigate();
   const [expanded, toggleSection] = useNavSections();
 
-  const createChildRecursive = (path, foldersStruct) => {
-    if (!foldersStruct[path]) return []; // No children for this path (folder)
-
-    return foldersStruct[path]?.map((folder) => {
-      return {
-        ...folder,
-        subDirectories: createChildRecursive(folder.path, foldersStruct),
-      };
-    });
-  };
-
-  useEffect(() => {
-    if (Array.isArray(files)) {
-      const folders = files.filter((file) => file.isDirectory);
-      // Grouping folders by parent path
-      const foldersStruct = Object.groupBy(folders, ({ path }) => getParentPath(path));
-      setFoldersTree(() => {
-        const rootPath = "";
-        return createChildRecursive(rootPath, foldersStruct);
-      });
-    }
+  const foldersTree = useMemo(() => {
+    if (!Array.isArray(files)) return [];
+    // Grouping folders by parent path
+    const foldersStruct = Object.groupBy(
+      files.filter((file) => file.isDirectory),
+      ({ path }) => getParentPath(path)
+    );
+    const childrenOf = (path) =>
+      (foldersStruct[path] ?? []).map((folder) => ({ ...folder, subDirectories: childrenOf(folder.path) }));
+    return childrenOf("");
   }, [files]);
 
   const tree =
     foldersTree?.length > 0 ? (
       foldersTree.map((folder, index) => <FolderTree key={index} folder={folder} onFileOpen={onFileOpen} />)
     ) : (
-      <div className="empty-nav-pane">{t("nothingHereYet")}</div>
+      filesLoaded && <div className="empty-nav-pane">{t("nothingHereYet")}</div>
     );
 
   return (

@@ -119,7 +119,3 @@ export const isTokenExpiring = (token) => {
         return true;
     }
 };
-
-// True if this tab holds a server-issued access token (even an expired one: the API client
-// renews it with the refresh cookie). It says nothing on page load until the session is checked.
-export const isAuthenticated = () => accessToken !== null;

@@ -7,8 +7,9 @@ import { fetchFileBlob } from "../../api/downloadFileAPI";
 vi.mock("../../api/downloadFileAPI", () => ({ fetchFileBlob: vi.fn() }));
 
 let viewing = null;
+const closeViewer = vi.hoisted(() => vi.fn());
 vi.mock("../../contexts/FileViewerContext", () => ({
-    useFileViewer: () => ({ viewing, openViewer: vi.fn(), closeViewer: vi.fn() }),
+    useFileViewer: () => ({ viewing, openViewer: vi.fn(), closeViewer }),
 }));
 vi.mock("../../contexts/FileNavigationContext", () => ({
     useFileNavigation: () => ({ currentPathFiles: viewing ? [viewing] : [] }),
@@ -81,5 +82,7 @@ describe("FileViewer media", () => {
 
         expect(dialog).toHaveFocus();
         await waitFor(() => expect(fetchFileBlob).toHaveBeenCalled());
+        await userEvent.keyboard("{Escape}");
+        expect(closeViewer).toHaveBeenCalledTimes(1);
     });
 });

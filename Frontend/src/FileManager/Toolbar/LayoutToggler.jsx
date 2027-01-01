@@ -5,7 +5,7 @@ import { useLayout } from "../../contexts/LayoutContext";
 import { useTranslation } from "../../contexts/TranslationProvider";
 
 const LayoutToggler = ({ setShowToggleViewMenu, onLayoutChange }) => {
-  const toggleViewRef = useDetectOutsideClick(() => {
+  const { ref: toggleViewRef } = useDetectOutsideClick(() => {
     setShowToggleViewMenu(false);
   });
   const { activeLayout, setActiveLayout } = useLayout();
@@ -31,7 +31,7 @@ const LayoutToggler = ({ setShowToggleViewMenu, onLayoutChange }) => {
   };
 
   return (
-    <div ref={toggleViewRef.ref} className="toggle-view" role="dropdown">
+    <div ref={toggleViewRef} className="toggle-view" role="dropdown">
       <ul role="menu" aria-orientation="vertical">
         {layoutOptions.map((option) => (
           <li

@@ -6,10 +6,13 @@ import ContextMenu from "../../components/ContextMenu/ContextMenu";
 import { useDetectOutsideClick } from "../../hooks/useDetectOutsideClick";
 import useFileList from "./useFileList";
 import FilesHeader from "./FilesHeader";
+import { useFiles } from "../../contexts/FilesContext";
+import Button from "../../components/Button/Button";
 import { useTranslation } from "../../contexts/TranslationProvider";
 import "./FileList.scss";
 
 const FileList = ({
+  isLoading,
   onCreateFolder,
   onRename,
   onFileOpen,
@@ -20,6 +23,7 @@ const FileList = ({
 }) => {
   const { currentPathFiles, sortConfig, setSortConfig } = useFileNavigation();
   const filesViewRef = useRef(null);
+  const { filesLoaded } = useFiles();
   const { activeLayout } = useLayout();
   const t = useTranslation();
 
@@ -78,8 +82,16 @@ const FileList = ({
             />
           ))}
         </>
-      ) : (
+      ) : filesLoaded ? (
         <div className="empty-folder">{t("folderEmpty")}</div>
+      ) : (
+        // No list yet, so nothing is said about the folder. Once no load is running, offer one
+        !isLoading && (
+          <div className="empty-folder not-loaded">
+            <span>Your files haven&apos;t loaded.</span>
+            <Button type="secondary" onClick={onRefresh}>Try again</Button>
+          </div>
+        )
       )}
 
       <ContextMenu

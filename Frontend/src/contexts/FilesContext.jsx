@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 
 const FilesContext = createContext();
 
-export const FilesProvider = ({ children, filesData, onError }) => {
+export const FilesProvider = ({ children, filesData, filesLoaded = true, onError }) => {
   const [files, setFiles] = useState([]);
 
   useEffect(() => {
@@ -16,7 +16,7 @@ export const FilesProvider = ({ children, filesData, onError }) => {
   };
 
   return (
-    <FilesContext.Provider value={{ files, setFiles, getChildren, onError }}>
+    <FilesContext.Provider value={{ files, setFiles, filesLoaded, getChildren, onError }}>
       {children}
     </FilesContext.Provider>
   );

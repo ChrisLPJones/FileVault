@@ -1,6 +1,6 @@
 import "./Checkbox.scss";
 
-const Checkbox = ({ name, id, checked, onClick, onChange, className = "", title, disabled = false }) => {
+const Checkbox = ({ name, id, checked, onClick, onChange, className = "", title, label, disabled = false }) => {
   return (
     <input
       className={`fm-checkbox ${className}`}
@@ -11,6 +11,7 @@ const Checkbox = ({ name, id, checked, onClick, onChange, className = "", title,
       onClick={onClick}
       onChange={onChange}
       title={title}
+      aria-label={label ?? title}
       disabled={disabled}
     />
   );

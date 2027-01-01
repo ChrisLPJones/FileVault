@@ -54,6 +54,8 @@ Copied from the package and then modified for FileVault:
 - Recycle bin: tooltips on "Delete permanently" and "Empty bin" (`RecycleBin/`)
 - Folder pane order: "Folders" heading and tree first, then Favourites and Recent; Shared links and then the recycle bin at the bottom (`NavigationPane/NavigationPane.jsx`)
 - Removed the unused `filePreviewPath` prop
+- Dialogs keep a usable width on phones; selection checkboxes are named after their file; the
+  section buttons of the folder pane name the part they control (`aria-controls`)
 
 Some of this code still syncs state from props inside effects, which
 eslint-plugin-react-hooks v7 reports; see the override in `eslint.config.js`.

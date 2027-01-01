@@ -78,15 +78,15 @@
     font-weight: 700;
 }
 
-/* Disk tile: the upload limit, and a warning once uploads are being refused */
-.admin-stat-limit {
-    margin-top: 4px;
-    color: var(--fv-text-muted);
+/* The disk's upload limit, under the totals; it turns into an alert once uploads are being refused */
+.admin-disk-limit {
+    margin: -6px auto 16px; /* auto: the alert keeps in line with the tiles */
+    box-sizing: border-box;
+    color: var(--fv-heading-on-page);
     font-size: 0.85rem;
 }
 
-.admin-stat-limit.warning {
-    color: var(--fv-danger);
+.admin-disk-limit.admin-error {
     font-weight: 700;
 }
 
@@ -126,6 +126,13 @@
     color: var(--fv-text-muted);
     font-size: 0.8rem;
     font-weight: 700;
+}
+
+/* A long IPv6 address wraps instead of widening its column */
+.admin-location {
+    min-width: 14ch;
+    max-width: 22ch;
+    overflow-wrap: anywhere;
 }
 
 .admin-table .numeric {
@@ -247,23 +254,6 @@
     outline-offset: 1px;
 }
 
-/* Admin rights: the action, or a confirmation before removing them */
-.admin-rights {
-    min-width: 120px;
-}
-
-.admin-confirm {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-width: 220px;
-}
-
-.admin-confirm-actions {
-    display: flex;
-    gap: 6px;
-}
-
 .admin-button.danger {
     background-color: var(--fv-danger);
     color: #fff;
@@ -271,21 +261,6 @@
 
 .admin-button.danger:hover:not(:disabled) {
     background-color: var(--fv-danger-hover);
-}
-
-.admin-rights .admin-error {
-    margin-top: 6px;
-}
-
-/* A long message in this column (e.g. the last-administrator refusal) wraps inside it instead of
-   widening it, which squeezed the Quota column so that its Change link wrapped */
-.admin-rights {
-    max-width: 220px;
-}
-
-.admin-rights .admin-error {
-    font-size: 0.85rem;
-    overflow-wrap: anywhere;
 }
 
 .admin-link-button {
@@ -480,8 +455,4 @@
     .admin-create-grid {
         grid-template-columns: minmax(0, 1fr);
     }
-}
-
-.admin-footnote {
-    margin: 12px 0 0;
 }

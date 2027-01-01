@@ -1,23 +1,19 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import Button from "../../../components/Button/Button";
 import { useSelection } from "../../../contexts/SelectionContext";
 import { useTranslation } from "../../../contexts/TranslationProvider";
 import "./Delete.action.scss";
 
 const DeleteAction = ({ triggerAction, onDelete }) => {
-  const [deleteMsg, setDeleteMsg] = useState("");
   const { selectedFiles, setSelectedFiles } = useSelection();
   const t = useTranslation();
 
-  useEffect(() => {
-    setDeleteMsg(() => {
-      if (selectedFiles.length === 1) {
-        return t("deleteItemConfirm", { fileName: selectedFiles[0].name });
-      } else if (selectedFiles.length > 1) {
-        return t("deleteItemsConfirm", { count: selectedFiles.length });
-      }
-    });
-  }, [t]);
+  let deleteMsg = "";
+  if (selectedFiles.length === 1) {
+    deleteMsg = t("deleteItemConfirm", { fileName: selectedFiles[0].name });
+  } else if (selectedFiles.length > 1) {
+    deleteMsg = t("deleteItemsConfirm", { count: selectedFiles.length });
+  }
 
   const handleDeleting = () => {
     onDelete(selectedFiles);

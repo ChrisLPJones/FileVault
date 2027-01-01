@@ -6,7 +6,6 @@ import {
     endSession,
     getToken,
     hasSessionHint,
-    isAuthenticated,
     isTokenExpiring,
     setToken,
     startSession,
@@ -46,13 +45,11 @@ describe("access token helpers", () => {
         const token = makeToken();
         setToken(token);
         expect(getToken()).toBe(token);
-        expect(isAuthenticated()).toBe(true);
         expect(JSON.stringify({ ...localStorage })).not.toContain(token);
         expect(JSON.stringify({ ...sessionStorage })).not.toContain(token);
 
         clearToken();
         expect(getToken()).toBeNull();
-        expect(isAuthenticated()).toBe(false);
     });
 
     it("notifies subscribers when the token changes", () => {
@@ -70,7 +67,6 @@ describe("access token helpers", () => {
     it("does not store an unreadable token", () => {
         setToken("garbage");
         expect(getToken()).toBeNull();
-        expect(isAuthenticated()).toBe(false);
     });
 
     it("forgets the last files address when the token is cleared", () => {
@@ -92,7 +88,7 @@ describe("access token helpers", () => {
 
     it("counts an expired but readable token as held (the client refreshes it)", () => {
         setToken(makeToken({ expiresIn: -60 }));
-        expect(isAuthenticated()).toBe(true);
+        expect(getToken()).not.toBeNull();
     });
 });
 
