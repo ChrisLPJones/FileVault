@@ -51,6 +51,7 @@ namespace Backend.Routes
                 DatabaseServices db,
                 AuthServices auth,
                 AccessTokenGate tokenGate,
+                RememberedBrowser remembered,
                 SecurityEventLog securityLog) =>
             {
                 // Check the new password first so a weak one doesn't use up the link
@@ -68,7 +69,8 @@ namespace Backend.Routes
                 if (!result.Success)
                     return Results.BadRequest(new { error = "This reset link is invalid or has expired. Please ask for a new one." });
                 tokenGate.Evict(use.UserId);
-                await Throttling.ResetSignInLimitsAsync(http, db, use.UserId, user.Email, codes: true);
+                Throttling.ResetSignInLimits(http, use.UserId, user.Email, codes: true);
+                remembered.Remember(http, user.Id);
 
                 // A pending email change may have been started by someone else: drop it
                 await db.CancelPendingEmailChangeAsync(use.UserId);

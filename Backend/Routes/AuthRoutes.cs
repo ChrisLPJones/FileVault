@@ -98,6 +98,7 @@ namespace Backend.Routes
                 DatabaseServices db,
                 TwoFactorService twoFactor,
                 FailureThrottle throttle,
+                RememberedBrowser remembered,
                 SecurityEventLog securityLog) =>
             {
                 var login = await ReadJsonAsync<LoginModel>(http.Request);
@@ -107,14 +108,17 @@ namespace Backend.Routes
                     string.IsNullOrWhiteSpace(login.Password))
                     return Results.BadRequest(new { error = "Invalid JSON" });
 
-                // Failures are limited per submitted address, whether or not it has an account. From the
-                // address the owner last signed in from there is a separate, higher limit, so strangers
-                // can't lock them out.
+                // Wrong passwords make the next try wait, per submitted address whether or not it has an
+                // account. A browser that has signed in to the account before has its own count, so
+                // strangers can't make its owner wait.
                 var account = FailureThrottle.NormaliseEmail(login.Identifier);
-                var (bucket, throttleKey) = Throttling.SignInKey(ThrottleBucket.SignIn, ThrottleBucket.SignInKnownAddress,
-                    account, await db.GetLastLoginIpByEmailAsync(login.Identifier), http.Connection.RemoteIpAddress);
-                if (!throttle.TryAcquire(bucket, throttleKey, out var retryAfter))
-                    return Throttling.TooManyAttempts(http, retryAfter, (await db.GetUserByEmail(login.Identifier))?.Email ?? SecurityEventLog.UnknownUser);
+                var known = await db.GetSignInAccountAsync(login.Identifier);
+                if (known != null && !string.Equals(known.Email.Trim(), login.Identifier.Trim(), StringComparison.OrdinalIgnoreCase))
+                    known = null;
+                var browser = remembered.Find(http, known?.Id, known?.TokensValidAfter);
+                var countKey = Throttling.SignInCountKey(account, browser);
+                if (!throttle.TryAcquire(ThrottleBucket.SignIn, countKey, out var retryAfter, out var delay))
+                    return Throttling.SignInDelayed(http, retryAfter, known?.Email ?? SecurityEventLog.UnknownUser);
 
                 var (userRecord, foundAccount) = await auth.CheckLoginAsync(login, db);
 
@@ -124,11 +128,12 @@ namespace Backend.Routes
                 if (userRecord == null || !await db.IsEmailVerifiedAsync(userRecord.Id.ToString()))
                 {
                     securityLog.Log(SecurityEvent.LoginFailed, http, foundAccount?.Email ?? SecurityEventLog.UnknownUser);
+                    if (delay > TimeSpan.Zero)
+                        securityLog.Log(SecurityEvent.LoginDelayed, http, foundAccount?.Email ?? SecurityEventLog.UnknownUser);
                     return Results.Json(new { error = "Invalid email or password" }, statusCode: 401);
                 }
 
-                throttle.Reset(ThrottleBucket.SignIn, account);
-                throttle.Reset(bucket, throttleKey);
+                throttle.Reset(ThrottleBucket.SignIn, countKey);
 
                 // Also only after the password matched. No challenge is issued and nothing is recorded.
                 if ((await db.GetUserAuthStateAsync(userRecord.Id.ToString())).Suspended)
@@ -150,6 +155,7 @@ namespace Backend.Routes
                 }
 
                 await db.UpdateUserLastLogin(userRecord.Id.ToString(), DeviceDescription.IpAddress(http));
+                remembered.Remember(http, userRecord.Id, browser);
 
                 securityLog.Log(SecurityEvent.LoginOk, http, userRecord.Email);
                 return Results.Ok(new { Success = auth.GetJWTToken(userRecord) });
@@ -290,6 +296,7 @@ namespace Backend.Routes
                 DatabaseServices db,
                 AuthServices auth,
                 AccessTokenGate tokenGate,
+                RememberedBrowser remembered,
                 SecurityEventLog securityLog) =>
             {
                 var userId = user.GetUserId();
@@ -304,13 +311,18 @@ namespace Backend.Routes
                 if (passwordError != null || request.NewPassword is null)
                     return Results.BadRequest(new { error = passwordError ?? "New password is required" });
 
+                // Looked up before the change, which ends what browsers remembered until now
+                var browser = remembered.Find(http, account.Id, (await db.GetUserAuthStateAsync(userId)).TokensValidAfter);
+
                 // Ends every session and the access tokens issued so far (TokensValidAfter), then
                 // this client gets a fresh session and an access token issued after that moment
                 var result = await db.SetPasswordAndSignOutAsync(userId, auth.GeneratePasswordHash(request.NewPassword));
                 if (!result.Success)
                     return Results.Json(new { error = result.Message }, statusCode: result.StatusCode ?? 400);
                 tokenGate.Evict(userId);
-                await Throttling.ResetSignInLimitsAsync(http, db, userId, account.Email, codes: false);
+                Throttling.ResetSignInLimits(http, userId, account.Email, codes: false, browser);
+                if (browser != null)
+                    remembered.Remember(http, account.Id, browser);
 
                 // A pending email change was started with the old password: drop it
                 await db.CancelPendingEmailChangeAsync(userId);
@@ -331,7 +343,8 @@ namespace Backend.Routes
                 HttpContext http,
                 ClaimsPrincipal user,
                 DatabaseServices db,
-                AccountDeletionService deletion) =>
+                AccountDeletionService deletion,
+                RememberedBrowser remembered) =>
             {
                 var userId = user.GetUserId();
                 var account = await db.GetUserByUserId(userId);
@@ -349,6 +362,7 @@ namespace Backend.Routes
 
                 // Refresh tokens are deleted with the user; clear the cookie too
                 AuthServices.ClearRefreshCookie(http);
+                remembered.Forget(http, account.Id);
 
                 return Results.Ok(new { response.Message });
             })

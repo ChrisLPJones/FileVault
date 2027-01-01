@@ -209,3 +209,16 @@ describe("Login form", () => {
         expect(screen.queryByRole("status")).toBeNull();
     });
 });
+
+describe("Login during a wait after wrong attempts", () => {
+    it("says how long to wait, and doesn't offer the confirmation email", async () => {
+        login.mockResolvedValue({ status: 429, data: { error: "Too many attempts. Try again in 2 minutes." } });
+        renderLogin();
+        await userEvent.type(email(), "jo@example.com");
+        await userEvent.type(password(), "secret");
+        await submit();
+
+        expect(await screen.findByRole("alert")).toHaveTextContent("Too many attempts. Try again in 2 minutes.");
+        expect(screen.queryByRole("button", { name: "Resend confirmation email" })).not.toBeInTheDocument();
+    });
+});

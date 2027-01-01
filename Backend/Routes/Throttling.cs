@@ -28,35 +28,39 @@ namespace Backend.Routes
             return Results.Json(new { error = message ?? "Too many attempts. Please try again later." }, statusCode: 429);
         }
 
-        // What a sign-in step counts against. From the address the account last signed in from that is
-        // the higher limit for that account and address; from anywhere else, the account's limit.
-        public static (ThrottleBucket Bucket, string Key) SignInKey(ThrottleBucket bucket, ThrottleBucket knownAddressBucket,
-            string account, string? lastLoginIp, System.Net.IPAddress? current) =>
-            ClientIpKey.SameClient(lastLoginIp, current)
-                ? (knownAddressBucket, $"{account}|{ClientIpKey.From(current)}")
-                : (bucket, account);
+        // What a sign-in step counts against: the account, or this browser's own count for it when
+        // the browser is remembered (see RememberedBrowser)
+        public static string SignInCountKey(string account, string? browserId) =>
+            browserId == null ? account : $"{account}|browser:{browserId}";
 
-        // After a new password: clear the account's counts of failed sign-ins and passwords. The counts of
-        // wrong codes are cleared only when the password came by email or from an administrator (codes):
-        // otherwise whoever knows the password could change it between rounds of guessing codes.
-        public static async Task ResetSignInLimitsAsync(HttpContext http, DatabaseServices db, string userId, string email, bool codes)
+        // A sign-in step refused during a wait. The answer depends only on the time left.
+        public static IResult SignInDelayed(HttpContext http, TimeSpan retryAfter, string? user) =>
+            TooManyAttempts(http, retryAfter, user, WaitMessage(retryAfter));
+
+        public static string WaitMessage(TimeSpan wait)
+        {
+            var minutes = (int)Math.Ceiling(wait.TotalMinutes);
+            var time = wait < TimeSpan.FromMinutes(1) ? "less than a minute" : minutes == 1 ? "1 minute" : $"{minutes} minutes";
+            return $"Too many attempts. Try again in {time}.";
+        }
+
+        // After a new password: clear the account's counts of failed sign-ins and passwords, and those
+        // of this browser if it is remembered. The counts of wrong codes are cleared only when the
+        // password came by email or from an administrator (codes): otherwise whoever knows the password
+        // could change it between rounds of guessing codes. Other remembered browsers' counts are left
+        // behind: what they remembered ended with the old password.
+        public static void ResetSignInLimits(HttpContext http, string userId, string email, bool codes, string? browserId = null)
         {
             var throttle = http.RequestServices.GetRequiredService<FailureThrottle>();
             var account = FailureThrottle.NormaliseEmail(email);
             throttle.Reset(ThrottleBucket.SignIn, account);
+            throttle.Reset(ThrottleBucket.SignIn, SignInCountKey(account, browserId));
             throttle.Reset(ThrottleBucket.ConfirmPassword, userId);
             if (codes)
             {
                 throttle.Reset(ThrottleBucket.TwoFactor, userId);
+                throttle.Reset(ThrottleBucket.TwoFactor, SignInCountKey(userId, browserId));
                 throttle.Reset(ThrottleBucket.ConfirmCode, userId);
-            }
-
-            if (System.Net.IPAddress.TryParse(await db.GetLastLoginIpByIdAsync(userId), out var lastIp))
-            {
-                var address = ClientIpKey.From(lastIp);
-                throttle.Reset(ThrottleBucket.SignInKnownAddress, $"{account}|{address}");
-                if (codes)
-                    throttle.Reset(ThrottleBucket.TwoFactorKnownAddress, $"{userId}|{address}");
             }
         }
 
