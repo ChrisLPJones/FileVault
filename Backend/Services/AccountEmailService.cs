@@ -103,19 +103,21 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
     // requester typed, so it carries no user-controlled text (not even their name). The send limits
     // are checked and the link stored in one step (see TryStoreEmailChangeTokenAsync); mayEmail is
     // asked only when they pass, and can hold the email back (too many to that address). A link
-    // already waiting for the same address is then left working. Returns the outcome and, unless
+    // already waiting for the same address is then left working. A reserved address is treated the
+    // same in every way except that nothing is sent to it. `seen`: see TryStoreEmailChangeTokenAsync. Returns the outcome and, unless
     // refused, when the pending link expires.
     public async Task<(DatabaseServices.EmailChangeStoreOutcome Outcome, DateTime Expires)> TrySendEmailChangeConfirmationAsync(
-        UserModel user, string newEmail, DatabaseServices db, int maxPerDay, TimeSpan cooldown, bool addressInUse, Func<bool> mayEmail)
+        UserModel user, string newEmail, DatabaseServices db, int maxPerDay, TimeSpan cooldown, bool addressInUse, Func<bool> mayEmail,
+        bool reserved, DatabaseServices.UserAuthState seen)
     {
         var token = NewToken();
         var expires = DateTime.UtcNow + ChangeLifetime;
         bool? allowed = null; // asked once, however often the store is retried
         var (outcome, keptUntil) = await db.TryStoreEmailChangeTokenAsync(user.Id.ToString(), HashToken(token), newEmail, expires,
-            DateTime.UtcNow - TimeSpan.FromHours(24), maxPerDay, cooldown, () => allowed ??= mayEmail());
+            DateTime.UtcNow - TimeSpan.FromHours(24), maxPerDay, cooldown, () => allowed ??= mayEmail(), seen);
         if (keptUntil is { } kept)
             return (outcome, kept);
-        if (outcome != DatabaseServices.EmailChangeStoreOutcome.Stored || allowed != true)
+        if (outcome != DatabaseServices.EmailChangeStoreOutcome.Stored || allowed != true || reserved)
             return (outcome, expires);
 
         queue.Enqueue(addressInUse

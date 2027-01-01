@@ -31,21 +31,24 @@ public partial class DatabaseServices
             : null;
     }
 
-    public enum EmailChangeStoreOutcome { Stored, DailyLimit, Cooldown, NotFound }
+    public enum EmailChangeStoreOutcome { Stored, DailyLimit, Cooldown, NotFound, SessionEnded }
 
     // Check the send limits and store a new confirmation link as one step, so parallel requests
     // can't all pass the check: at most maxPerDay links since sinceUtc (the caller passes 24 hours
     // ago; rows are kept until they expire, which is longer than that), and one per cooldown. The user's row is locked for the transaction (the same Users-then-AccountTokens
     // order as ConfirmEmailChangeAsync), which serialises requests for one account only.
     // Storing works like StoreAccountTokenAsync: earlier unused links stop working.
+    // With `seen`, nothing is stored (SessionEnded) if TokensValidAfter has moved since it was read:
+    // a change asked for just before an undo or a reset must not appear after it.
     // mayEmail says whether the new link can be sent. When it can't and a link for this address is
     // already waiting, nothing is stored (that link keeps working) and KeptUntil is its expiry.
     public Task<(EmailChangeStoreOutcome Outcome, DateTime? KeptUntil)> TryStoreEmailChangeTokenAsync(string userId, string tokenHash,
-        string email, DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown, Func<bool> mayEmail) =>
-        RetryOnDeadlockAsync(() => TryStoreEmailChangeTokenOnceAsync(userId, tokenHash, email, expiresAtUtc, sinceUtc, maxPerDay, cooldown, mayEmail));
+        string email, DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown, Func<bool> mayEmail,
+        UserAuthState? seen = null) =>
+        RetryOnDeadlockAsync(() => TryStoreEmailChangeTokenOnceAsync(userId, tokenHash, email, expiresAtUtc, sinceUtc, maxPerDay, cooldown, mayEmail, seen));
 
     private async Task<(EmailChangeStoreOutcome, DateTime?)> TryStoreEmailChangeTokenOnceAsync(string userId, string tokenHash, string email,
-        DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown, Func<bool> mayEmail)
+        DateTime expiresAtUtc, DateTime sinceUtc, int maxPerDay, TimeSpan cooldown, Func<bool> mayEmail, UserAuthState? seen)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -59,6 +62,18 @@ public partial class DatabaseServices
             {
                 await transaction.RollbackAsync();
                 return (EmailChangeStoreOutcome.NotFound, null);
+            }
+        }
+
+        // Read again now that the row is locked
+        await using (var still = new SqlCommand("SELECT 1 FROM Users WHERE Id = @UserId AND " + SeenStillHolds, connection, transaction))
+        {
+            still.Parameters.AddWithValue("@UserId", userId);
+            AddSeen(still, seen);
+            if (await still.ExecuteScalarAsync() == null)
+            {
+                await transaction.RollbackAsync();
+                return (EmailChangeStoreOutcome.SessionEnded, null);
             }
         }
 
