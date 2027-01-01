@@ -10,7 +10,7 @@ namespace Backend.Services;
 // Each link carries a random 32-byte token; only its SHA-256 hash is stored, it works once, and
 // verification links last 24 hours, reset links 1 hour. Links point at the frontend
 // (App:FrontendUrl, or the first Cors:AllowedOrigins entry), whose pages call the API.
-public partial class AccountEmailService(IConfiguration config, EmailQueue queue)
+public partial class AccountEmailService(IConfiguration config, EmailQueue queue, IEmailSender sender)
 {
     public const string VerifyPurpose = "verify-email";
     public const string ResetPurpose = "reset-password";
@@ -21,6 +21,29 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
     public const string ChangePurpose = "change-email";
     public const string CancelChangePurpose = "cancel-email-change";
     public static readonly TimeSpan ChangeLifetime = TimeSpan.FromHours(24);
+
+    // Putting the old address back after a confirmed change: the link in the notice sent to it
+    public const string UndoChangePurpose = "undo-email-change";
+
+    public static int UndoDays(IConfiguration config) => config.GetValue("EmailChange:UndoDays", 3);
+
+    public static void Validate(IConfiguration config)
+    {
+        if (UndoDays(config) is var days && days is < 1 or > 30)
+            throw new InvalidOperationException($"EmailChange:UndoDays must be a whole number from 1 to 30, but it is {days}.");
+    }
+
+    public record UndoLink(string Token, string TokenHash, DateTime ExpiresAt);
+
+    // A new undo link for a change about to be confirmed, or null with no mail server: the link
+    // can take over the account, so it must never end up in the log instead of a mailbox
+    public UndoLink? NewUndoLink()
+    {
+        if (sender is LogEmailSender)
+            return null;
+        var token = NewToken();
+        return new UndoLink(token, HashToken(token), DateTime.UtcNow.AddDays(UndoDays(config)));
+    }
 
     [GeneratedRegex("^[A-Za-z0-9_-]{43}$")]
     private static partial Regex TokenFormat();
@@ -125,13 +148,21 @@ public partial class AccountEmailService(IConfiguration config, EmailQueue queue
             "We then recommend resetting your password. The link expires in 24 hours."));
     }
 
-    // Tell the old address its account now uses another one (no link)
-    public void SendEmailChangedNotice(string oldEmail, string firstName, string newEmail) =>
+    // Tell the old address its account now uses another one, with the link to undo that (the
+    // caller has stored its hash, see ConfirmEmailChangeAsync)
+    public void SendEmailChangedNotice(string oldEmail, string firstName, string newEmail, UndoLink? undo) =>
         queue.Enqueue(new EmailMessage(oldEmail, "Your FileVault email address was changed",
             $"Hi {firstName},\n\n" +
             $"The email address of your FileVault account was changed to {newEmail}. " +
             "You now sign in with the new address.\n\n" +
-            "If this wasn't you, contact your FileVault administrator."));
+            (undo == null
+                ? "If this wasn't you, contact your FileVault administrator."
+                : "If this wasn't you, open this link to put this address back, sign out of every device and " +
+                  "choose a new password:\n\n" +
+                  $"{FrontendUrl}/undo-email-change?token={undo.Token}\n\n" +
+                  $"The link works once and expires in {UndoDays(config)} day{(UndoDays(config) == 1 ? "" : "s")}. " +
+                  "Two-factor authentication is not changed by it; if that stops you signing in, contact your " +
+                  "FileVault administrator.")));
 
     // Tells a user their account will be removed for inactivity (hosted mode). Not queued: the caller
     // sends it and has to know whether that worked. The address is only emailed if it was confirmed.

@@ -235,6 +235,7 @@ namespace Backend.Routes
                         return Error(zip.Error);
 
                     await db.IncrementShareDownloadsAsync(share.Id);
+                    http.AllowDownloadInFrontendFrame();
                     return ZipResults.Zip(http, fs, zip.Value, loggers.CreateLogger(nameof(ShareRoutes)));
                 }
 
@@ -243,6 +244,7 @@ namespace Backend.Routes
                     return Error(download.Error);
 
                 await db.IncrementShareDownloadsAsync(share.Id);
+                http.AllowDownloadInFrontendFrame();
                 return Results.File(download.Value.Stream, download.Value.ContentType, download.Value.FileName);
             })
                 .WithTags("Shares")

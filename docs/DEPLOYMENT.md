@@ -55,6 +55,13 @@ when all three are there tags them `1.2.3` and `latest`; a pre-release tag such 
 gets only `1.2.3-rc.1`. A tag on a commit that is not on `master` publishes nothing. After the first release, set each package public if you want servers to
 pull without a login.
 
+**SQL Server image.** Every compose file, the `db-init` Dockerfile and CI pin SQL Server 2022 by
+digest (16.0.4295.3, CU27), so a pull never changes the database engine by itself. To move to a
+newer build: run `docker pull mcr.microsoft.com/mssql/server:2022-latest`, read the digest with
+`docker image inspect --format '{{index .RepoDigests 0}}' mcr.microsoft.com/mssql/server:2022-latest`,
+replace the old digest everywhere (`git grep 'mssql/server:2022-latest@'`), and let CI pass before
+releasing. Back up first (section 3): a database opened by a newer build can't go back to an older one.
+
 The source stack (`docker-compose.yml` in the repository) builds the same images locally. After
 pulling schema changes there, use `docker compose up --build -d` (the `db-init` image carries
 `init.sql`, so without `--build` it would be stale).
@@ -332,7 +339,8 @@ used space (chunks of uploads in progress included) and the new data: uploads, c
 and profile pictures are refused past the limit, and thumbnails are not made until there is room. It
 is soft: several writes arriving at once can overshoot slightly. If the drive can't be read the upload is allowed and
 a warning is logged. The Admin page's Disk tile shows the limit, and "Uploads are paused" while the
-drive is over it. In Docker the percentage is of the drive behind the `filevault_file_storage`
+drive is over it. The page's figure for the storage folder says so when a folder or file in it could
+not be read, and then counts only what could. In Docker the percentage is of the drive behind the `filevault_file_storage`
 volume (normally the one holding `/var/lib/docker`, shared with the database volume); if Docker's
 data root is on another disk, the limit follows that disk.
 
@@ -345,6 +353,19 @@ confirmation links per 24 hours (default 5) and `EmailChange__ResendCooldownSeco
 (default 60), checked and counted in one step per account so parallel requests can't exceed them, on top of the per-IP `RateLimiting__email__PermitLimit`. The link goes to the new
 address and must be opened while signed in as that account (it points at `App:FrontendUrl`, like the
 other email links); the old address stays the login until then. No database change is needed.
+
+**Undoing a change.** With a mail server configured (`SMTP_HOST`), the notice sent to a confirmed old
+address after a change has a link that undoes it. The link works once, for `EmailChange__UndoDays`
+days (1 to 30, default 3; another value stops the API at start). Using it puts the old address back,
+makes the password unusable, signs out every device, cancels a pending change and password-reset
+links, and emails a reset link to the restored address. A further email change, or a password change or
+reset by whoever holds the account, does not end the link; using an older link ends the newer ones, and
+deleting the account removes them all. If another account has taken the old address meanwhile, nothing
+changes and the link stays usable. A suspended account stays suspended. **Two-factor authentication is
+not changed**: if someone turned it on or replaced it, an administrator has to help. Without a mail
+server no undo link is made, so it can't end up in the log. It is logged as `password_changed`.
+The hourly cleanup deletes expired links and the addresses stored with them (a change-of-address
+confirmation only once it is also 24 hours old, as the daily limit counts it).
 
 `Auth__UserStateCacheSeconds` (default 30) is how long the API caches each user's sign-in state when
 checking access tokens. When an administrator sets a user's password or suspends an account, that user's current access
@@ -673,6 +694,11 @@ certificate and the server being down. Check the frontend's address too: it is a
 - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`: the API only returns data,
   so a response opened directly can't run anything or be framed (Swagger UI only gets the
   `frame-ancestors` rule, as it's a real page)
+- One exception: a successful public share download (`POST /s/{token}/download`, always an
+  attachment) sends `frame-ancestors` with the origins in `Cors:AllowedOrigins` (`FRONTEND_URL`) and
+  no `X-Frame-Options`, because Safari applies those rules to the download the share page starts in a
+  hidden frame. Its error answers keep the headers above. Don't add `X-Frame-Options` to API
+  responses in the reverse proxy
 - `Cache-Control: no-store` on `/user/*` (login, tokens, profile, sessions, two-factor), unless the
   endpoint sets its own caching
 - The frontend's nginx access log is off, so visitor IPs (including `X-Forwarded-For`) and share-link tokens in URLs are not written to the container log; only nginx errors are.

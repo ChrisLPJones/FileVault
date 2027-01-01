@@ -143,7 +143,8 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = InvalidLinkMessage });
 
                 var userId = user.GetUserId();
-                var result = await db.ConfirmEmailChangeAsync(userId, hash);
+                var undo = emails.NewUndoLink();
+                var result = await db.ConfirmEmailChangeAsync(userId, hash, undo);
                 if (result.Outcome == DatabaseServices.EmailChangeOutcome.Taken)
                     return Results.Conflict(new { error = "That address now belongs to another account" });
                 if (result.Outcome != DatabaseServices.EmailChangeOutcome.Changed)
@@ -153,9 +154,10 @@ namespace Backend.Routes
                 if (account == null)
                     return Results.NotFound(new { error = "User not found" });
 
-                // Tell the old mailbox, if it was a confirmed one (no link: the cancel link died with the change)
+                // Tell the old mailbox, if it was a confirmed one, with a link to undo the change (the
+                // cancel link died with it)
                 if (result.OldEmailWasVerified && result.OldEmail != null)
-                    emails.SendEmailChangedNotice(result.OldEmail, account.FirstName, account.Email);
+                    emails.SendEmailChangedNotice(result.OldEmail, account.FirstName, account.Email, undo);
 
                 // New access token so the email claim is current; sessions are kept
                 return Results.Ok(new EmailChangeConfirmedResponse("Email address changed", account.Email, auth.GetJWTToken(account)));
@@ -186,6 +188,56 @@ namespace Backend.Routes
                 .WithSummary("Cancel a pending email change with the token from the notice sent to the old address, and sign out every device")
                 .Produces<SuccessResponse>()
                 .Produces<ErrorResponse>(400)
+                .Produces<ErrorResponse>(429).RequireRateLimiting("auth");
+
+            // The link in the "your address was changed" notice: puts the old address back and takes
+            // the account away from whoever holds it (password, sessions). Two-factor stays as it is.
+            app.MapPost("/user/undo-email-change", async (
+                HttpContext http,
+                EmailChangeTokenRequest request,
+                DatabaseServices db,
+                AccountEmailService emails,
+                AccessTokenGate tokenGate,
+                SecurityEventLog securityLog,
+                ILoggerFactory loggers) =>
+            {
+                var hash = AccountEmailService.HashIfWellFormed(request?.Token);
+                var result = hash == null ? null : await db.UndoEmailChangeAsync(hash);
+                if (result?.Outcome == DatabaseServices.EmailUndoOutcome.Taken)
+                    return Results.Conflict(new { error = "That address now belongs to another account" });
+                if (result is not { Outcome: DatabaseServices.EmailUndoOutcome.Restored, UserId: { } userId, RestoredEmail: { } restored })
+                    return Results.BadRequest(new { error = "This link is invalid or has expired." });
+
+                tokenGate.Evict(userId); // access tokens already issued stop working now
+                Throttling.ResetSignInLimits(http, userId, restored, codes: true);
+                Throttling.ResetSignInLimits(http, userId, result.ReplacedEmail!, codes: true);
+                securityLog.Log(SecurityEvent.PasswordChanged, http, restored);
+
+                const string done = "Your old email address is back and every device has been signed out. ";
+                // A suspended account stays suspended, and couldn't use a reset link
+                if ((await db.GetUserAuthStateAsync(userId)).Suspended)
+                    return Results.Ok(new { success = done + "This account is suspended; contact your FileVault administrator." });
+
+                try
+                {
+                    var account = await db.GetUserByUserId(userId);
+                    if (account != null)
+                        await emails.SendPasswordResetAsync(account, db);
+                }
+                catch (Exception ex)
+                {
+                    // The undo is done and its link used, so don't answer as if it had failed
+                    loggers.CreateLogger("Backend.EmailUndo").LogError(ex, "Could not send the reset link after an email change was undone");
+                    return Results.Ok(new { success = done + "Use \"Forgot password\" to choose a new password." });
+                }
+                return Results.Ok(new { success = done + "We've emailed it a link to choose a new password." });
+            })
+                .WithTags("Account")
+                .WithSummary("Undo a confirmed email change with the token from the notice sent to the old address: " +
+                    "restores that address, ends every session and the password, and emails a reset link")
+                .Produces<SuccessResponse>()
+                .Produces<ErrorResponse>(400)
+                .Produces<ErrorResponse>(409)
                 .Produces<ErrorResponse>(429).RequireRateLimiting("auth");
         }
     }

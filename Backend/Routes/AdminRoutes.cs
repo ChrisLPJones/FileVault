@@ -290,7 +290,7 @@ namespace Backend.Routes
             admin.MapGet("/stats", async (ClaimsPrincipal user, DatabaseServices db, IConfiguration config, HostedOptions hosted, DiskSpace disk) =>
             {
                 var (users, admins, files, folders, bytes, suspended) = await db.GetAdminTotalsAsync();
-                var onDisk = StorageBytesOnDisk(config.GetValue<string>("StorageRoot") ?? "");
+                var (onDisk, diskIncomplete) = StorageBytesOnDisk(config.GetValue<string>("StorageRoot") ?? "");
                 var read = disk.Read();
                 long? total = read?.total, free = read?.available;
                 var state = await disk.GetStateAsync(db);
@@ -299,7 +299,7 @@ namespace Backend.Routes
                 return Results.Ok(new AdminStats(users, admins, files, folders, bytes, newSignupQuota, onDisk, total, free,
                     Guid.Parse(user.GetUserId()), suspended, hosted.ModeName,
                     newSignupQuota != permanentQuota ? permanentQuota : null,
-                    disk.MaxPercent == 0 ? null : disk.MaxPercent, state?.UploadsPaused ?? false));
+                    disk.MaxPercent == 0 ? null : disk.MaxPercent, state?.UploadsPaused ?? false, diskIncomplete));
             })
                 .WithSummary("User and file counts, bytes stored, disk use of the storage folder, the disk limit and whether uploads are paused by it, and the mode (self-hosted or hosted) (admins only)")
                 .Produces<AdminStats>()
@@ -328,31 +328,51 @@ namespace Backend.Routes
         private static long DefaultQuota(IConfiguration config) => FileServices.StorageDefaultQuota(config);
 
         // Bytes used by the storage folder (encrypted files, avatars and thumbnails, so a little
-        // more than the files' sizes); null if it can't be read
-        public static long? StorageBytesOnDisk(string storageRoot)
+        // more than the files' sizes). A folder or file that can't be read is left out and Incomplete
+        // is true, so the figure is never silently too low; Bytes is null if the storage folder
+        // itself can't be read.
+        public static (long? Bytes, bool Incomplete) StorageBytesOnDisk(string storageRoot)
         {
             try
             {
                 var root = new DirectoryInfo(Path.GetFullPath(storageRoot));
                 if (!root.Exists)
-                    return 0;
+                    return (0, false);
 
-                // Uploads and deletes run while this counts: a file or folder that vanishes between being
-                // listed and being measured is skipped, it doesn't make the whole figure unavailable
+                // Every file counts, hidden ones too
+                var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };
                 long total = 0;
-                // Every file counts, hidden ones too. A folder that can't be read makes the figure
-                // unavailable rather than too low.
-                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = 0 };
-                foreach (var file in root.EnumerateFiles("*", options))
+                var incomplete = false;
+                var folders = new Stack<DirectoryInfo>([root]);
+                while (folders.TryPop(out var folder))
                 {
-                    try { total += file.Length; }
-                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+                    try
+                    {
+                        foreach (var entry in folder.EnumerateFileSystemInfos("*", options))
+                        {
+                            if (entry is DirectoryInfo child)
+                            {
+                                folders.Push(child);
+                                continue;
+                            }
+                            // Uploads and deletes run while this counts: a file or folder that vanishes
+                            // between being listed and being measured is skipped, it isn't unreadable
+                            try { total += ((FileInfo)entry).Length; }
+                            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { incomplete = true; }
+                        }
+                    }
+                    catch (DirectoryNotFoundException) when (folder != root) { }
+                    catch (Exception ex) when (folder != root && ex is IOException or UnauthorizedAccessException)
+                    {
+                        incomplete = true;
+                    }
                 }
-                return total;
+                return (total, incomplete);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                return null;
+                return (null, false);
             }
         }
     }

@@ -5,7 +5,7 @@ x-sa-password: &sa-password "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in Backe
 
 services:
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-latest@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
     container_name: sqlserver
     environment:
       MSSQL_SA_PASSWORD: *sa-password
@@ -26,7 +26,7 @@ services:
 
   # Creates/updates the schema once SQL Server is healthy, then exits
   sqlinit:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-latest@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
     container_name: sqlinit
     environment:
       SQLCMDPASSWORD: *sa-password

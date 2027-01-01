@@ -147,7 +147,8 @@ namespace Backend.Routes
                 DatabaseServices db,
                 AuthServices auth,
                 RememberedBrowser remembered,
-                SecurityEventLog securityLog) =>
+                SecurityEventLog securityLog,
+                ILoggerFactory loggers) =>
             {
                 var userId = user.GetUserId();
                 var codes = await twoFactor.EnableAsync(userId, request?.Code);
@@ -159,18 +160,46 @@ namespace Backend.Routes
                     return Results.BadRequest(new { error = "That code isn't valid. Check the time on your device and try again." });
                 }
 
+                securityLog.Log(SecurityEvent.TwoFactorChanged, http, SecurityEventLog.EmailClaim(user));
+
+                // 2FA is on and these codes are shown only once: nothing below may lose the answer
+                var logger = loggers.CreateLogger("Backend.TwoFactor");
                 // Without a refresh cookie we can't tell which session is this one, so all are signed out
-                var current = await auth.CurrentSessionIdAsync(db, http);
-                var others = (await db.GetActiveSessionsAsync(userId)).Count(s => s.Id != current);
-                await db.RevokeOtherSessionsAsync(userId, current);
+                Guid? current = null;
+                var others = 0;
+                try
+                {
+                    current = await auth.CurrentSessionIdAsync(db, http);
+                    others = (await db.GetActiveSessionsAsync(userId)).Count(s => s.Id != current);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Could not count the other sessions of user {UserId} after turning on two-factor", userId);
+                }
+
+                try
+                {
+                    await db.RevokeOtherSessionsAsync(userId, current);
+                }
+                catch (Exception ex)
+                {
+                    others = 0; // none were signed out
+                    logger.LogError(ex, "Could not sign out the other sessions of user {UserId} after turning on two-factor", userId);
+                }
 
                 // A code was just proved here. Only for a browser already remembered: no new IDs from here.
-                var id = Guid.Parse(userId);
-                if (remembered.Find(http, id, (await db.GetUserAuthStateAsync(userId)).TokensValidAfter) is { } browser &&
-                    (await db.GetTwoFactorStateAsync(userId))?.ProtectedSecret is { } secret)
-                    remembered.Remember(http, id, browser, RememberedBrowser.EnrolmentOf(secret));
+                try
+                {
+                    var id = Guid.Parse(userId);
+                    if (remembered.Find(http, id, (await db.GetUserAuthStateAsync(userId)).TokensValidAfter) is { } browser &&
+                        (await db.GetTwoFactorStateAsync(userId))?.ProtectedSecret is { } secret)
+                        remembered.Remember(http, id, browser, RememberedBrowser.EnrolmentOf(secret));
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Could not renew the remembered browser of user {UserId} after turning on two-factor", userId);
+                }
 
-                securityLog.Log(SecurityEvent.TwoFactorChanged, http, SecurityEventLog.EmailClaim(user));
                 return Results.Ok(new TwoFactorEnabledResponse(codes, others));
             })
                 .WithTags("Two-factor authentication")

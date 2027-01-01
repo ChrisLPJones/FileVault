@@ -275,6 +275,7 @@ namespace Backend
             SignupRateLimit.Validate(app.Configuration, hostedOptions.IsHosted);
             RequestLimits.Validate(app.Configuration);
             SignInDelays.Validate(app.Configuration);
+            AccountEmailService.Validate(app.Configuration);
             foreach (var name in new[] { "signin-failures", "signin-known-failures", "2fa-failures", "2fa-known-failures" })
                 if (app.Configuration.GetSection($"RateLimiting:{name}").Exists())
                     app.Logger.LogWarning("RateLimiting:{Name} is no longer used and is ignored: wrong passwords and codes at " +
@@ -349,33 +350,39 @@ namespace Backend
 
             // Unexpected errors: log them and return a JSON 500 instead of an HTML page or stack trace.
             // (After UseCors so the browser can still read the error.)
-            app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
+            app.UseExceptionHandler(new ExceptionHandlerOptions
             {
-                var feature = context.Features.Get<IExceptionHandlerFeature>();
-                var error = feature?.Error;
-                // The route's pattern, never the path: a path can hold a share link's token
-                var route = (feature?.Endpoint as RouteEndpoint)?.RoutePattern.RawText ?? "(no route)";
-                if (error is AppLockTimeoutException or DatabaseUnavailableException)
+                // An oversized body is the caller's mistake and is answered 413 below: the framework
+                // shouldn't also log it as a failure. Everything else is still logged.
+                SuppressDiagnosticsCallback = context => IsBodyTooLarge(context.Exception),
+                ExceptionHandler = async context =>
                 {
-                    app.Logger.LogError(error, "{Problem} on {Method} {Route}",
-                        error is AppLockTimeoutException ? "Timed out" : "Database unavailable", context.Request.Method, route);
-                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                    context.Response.Headers.RetryAfter = "5";
-                    await context.Response.WriteAsJsonAsync(new { error = "The server is busy. Please try again in a moment." });
-                    return;
-                }
-                // Thrown while binding a body over its limit (in Development; otherwise the 413 is set directly)
-                if (error is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge })
-                {
-                    context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                    await context.Response.WriteAsJsonAsync(new { error = "The request is too large." });
-                    return;
-                }
-                app.Logger.LogError(error, "Unhandled error on {Method} {Route}", context.Request.Method, route);
+                    var feature = context.Features.Get<IExceptionHandlerFeature>();
+                    var error = feature?.Error;
+                    // The route's pattern, never the path: a path can hold a share link's token
+                    var route = (feature?.Endpoint as RouteEndpoint)?.RoutePattern.RawText ?? "(no route)";
+                    if (error is AppLockTimeoutException or DatabaseUnavailableException)
+                    {
+                        app.Logger.LogError(error, "{Problem} on {Method} {Route}",
+                            error is AppLockTimeoutException ? "Timed out" : "Database unavailable", context.Request.Method, route);
+                        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                        context.Response.Headers.RetryAfter = "5";
+                        await context.Response.WriteAsJsonAsync(new { error = "The server is busy. Please try again in a moment." });
+                        return;
+                    }
+                    // Thrown while binding a body over its limit (in Development; otherwise the 413 is set directly)
+                    if (IsBodyTooLarge(error))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                        await context.Response.WriteAsJsonAsync(new { error = "The request is too large." });
+                        return;
+                    }
+                    app.Logger.LogError(error, "Unhandled error on {Method} {Route}", context.Request.Method, route);
 
-                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-                await context.Response.WriteAsJsonAsync(new { error = "An internal error has occurred" });
-            }));
+                    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                    await context.Response.WriteAsJsonAsync(new { error = "An internal error has occurred" });
+                }
+            });
 
             // API docs only in Development, or when Swagger:Enabled is true (off by default in Docker)
             if (app.Environment.IsDevelopment() || app.Configuration.GetValue("Swagger:Enabled", false))
@@ -414,5 +421,8 @@ namespace Backend
             // Start the web application
             app.Run();
         }
+
+        private static bool IsBodyTooLarge(Exception? error) =>
+            error is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge };
     }
 }

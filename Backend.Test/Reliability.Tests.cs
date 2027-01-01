@@ -252,7 +252,7 @@ namespace Backend.Test
         }
 
         [Fact]
-        public void StorageOnDisk_CountsHiddenFiles_AndIsUnavailableRatherThanTooLow()
+        public void StorageOnDisk_CountsHiddenFiles_AndSaysWhenSomethingCouldNotBeRead()
         {
             if (OperatingSystem.IsWindows())
                 return;
@@ -262,11 +262,11 @@ namespace Backend.Test
             {
                 File.WriteAllBytes(Path.Combine(root.FullName, ".hidden"), new byte[100]);
                 File.WriteAllBytes(Path.Combine(locked.FullName, "inside"), new byte[10]);
-                AdminRoutes.StorageBytesOnDisk(root.FullName).Should().Be(110);
+                AdminRoutes.StorageBytesOnDisk(root.FullName).Should().Be((110L, false));
 
                 File.SetUnixFileMode(locked.FullName, UnixFileMode.None);
                 if (!Environment.IsPrivilegedProcess)
-                    AdminRoutes.StorageBytesOnDisk(root.FullName).Should().BeNull();
+                    AdminRoutes.StorageBytesOnDisk(root.FullName).Should().Be((100L, true));
             }
             finally
             {

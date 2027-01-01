@@ -15,7 +15,7 @@ x-app-password: &app-password ${MSSQL_APP_PASSWORD:?Set MSSQL_APP_PASSWORD in .e
 
 services:
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2022-latest@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
     environment:
       ACCEPT_EULA: "Y"
       # Developer edition (the image default) is not licensed for production

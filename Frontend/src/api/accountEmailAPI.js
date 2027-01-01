@@ -46,3 +46,7 @@ export const confirmEmailChangeAPI = async (token) => {
 // The "this wasn't me" link in the notice sent to the old address: needs no login, and signs out every device
 export const cancelEmailChangeByLinkAPI = async (token) =>
     (await api.post("/user/email/cancel", { token }, publicRequest)).data;
+
+// The "undo" link in the notice sent to the old address after a change: needs no login, and signs out every device
+export const undoEmailChangeByLinkAPI = async (token) =>
+    (await api.post("/user/undo-email-change", { token }, publicRequest)).data;

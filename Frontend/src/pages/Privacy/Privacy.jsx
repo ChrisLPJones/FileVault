@@ -94,6 +94,7 @@ function Privacy() {
                         You can delete your account yourself under Settings. That removes your account, files, share
                         links and sign-in records. Security log lines are not removed when an account is deleted.
                     </li>
+                    <li>After you change your email address, the old one is kept for 3 days so the change can be undone.</li>
                     <li>Security log lines are kept for a limited time, then the server's log is rotated or cleared.</li>
                     <li>
                         Files you delete go to the recycle bin and are removed for good after {days(trashRetentionDays)}, or

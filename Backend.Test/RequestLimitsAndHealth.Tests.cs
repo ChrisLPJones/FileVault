@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using System.Net;
@@ -63,6 +64,26 @@ namespace Backend.Test
 
             response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
             (await response.Content.ReadAsStringAsync()).Should().NotContain("Exception").And.NotContain(" at ");
+        }
+
+        [Theory]
+        [InlineData("/user/login")] // body read by the route
+        [InlineData("/folder")]     // body bound to a parameter
+        public async Task ABodyOverTheLimit_IsNotLoggedAsAFailure(string url)
+        {
+            var logs = new CapturingLoggerProvider();
+            var inMemory = await NewUserAsync();
+            var kestrel = WithHost(builder => builder.ConfigureTestServices(s => s.AddSingleton<ILoggerProvider>(logs)), Factory);
+            kestrel.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            var real = kestrel.CreateClient();
+            real.DefaultRequestHeaders.Authorization = inMemory.DefaultRequestHeaders.Authorization;
+            real.DefaultRequestHeaders.ExpectContinue = true;
+
+            var response = await real.PostAsync(url, Json(Megabyte + 1));
+
+            response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+            logs.Messages.Should().NotContain(m => m.Category.Contains("ExceptionHandlerMiddleware"));
+            logs.Messages.Should().NotContain(m => m.Message.StartsWith("Unhandled error"));
         }
 
         [Fact]

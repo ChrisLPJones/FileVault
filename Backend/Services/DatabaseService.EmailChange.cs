@@ -187,11 +187,14 @@ public partial class DatabaseServices
     // over either way. On success the new address becomes the login, is confirmed, EmailChanged
     // is set (so it can never become the INITIAL_ADMIN_EMAIL administrator), and the user's other
     // verification, password-reset and "wasn't me" links stop working (they were sent to the old
-    // mailbox). Sessions are kept.
-    public Task<EmailChangeResult> ConfirmEmailChangeAsync(string userId, string tokenHash) =>
-        RetryOnDeadlockAsync(() => ConfirmEmailChangeOnceAsync(userId, tokenHash));
+    // mailbox). Sessions are kept. With `undo`, and a confirmed old address, the undo link for
+    // that address is stored in the same transaction; earlier undo links keep working.
+    public Task<EmailChangeResult> ConfirmEmailChangeAsync(string userId, string tokenHash,
+        AccountEmailService.UndoLink? undo = null) =>
+        RetryOnDeadlockAsync(() => ConfirmEmailChangeOnceAsync(userId, tokenHash, undo));
 
-    private async Task<EmailChangeResult> ConfirmEmailChangeOnceAsync(string userId, string tokenHash)
+    private async Task<EmailChangeResult> ConfirmEmailChangeOnceAsync(string userId, string tokenHash,
+        AccountEmailService.UndoLink? undo)
     {
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
@@ -216,32 +219,7 @@ public partial class DatabaseServices
             return new EmailChangeResult(EmailChangeOutcome.Invalid);
         }
 
-        // Two accounts confirming the same address would otherwise take overlapping range locks on
-        // the email index and deadlock; one at a time per address, the second then finds it taken.
-        // Released when the transaction ends. A deadlock victim here is retried like a SQL one.
-        await using (var addressLock = new SqlCommand(@"
-            DECLARE @Result INT;
-            EXEC @Result = sp_getapplock @Resource = @Resource, @LockMode = 'Exclusive',
-                 @LockOwner = 'Transaction', @LockTimeout = 10000;
-            SELECT @Result;", connection, transaction))
-        {
-            addressLock.Parameters.AddWithValue("@Resource", "fv-email-change:" + newEmail.ToLowerInvariant());
-            var result = Convert.ToInt32(await addressLock.ExecuteScalarAsync());
-            // -3 is a deadlock victim. -999 with the transaction already ended by the server (seen in
-            // CI) means it was rolled back under us; nothing was committed, so try again like a deadlock
-            if (result < 0)
-            {
-                if (result == -999 && transaction.Connection == null)
-                    result = -3;
-                // -1 is a timeout: the exception handler logs it and answers 503; the rolled-back link use leaves the link reusable
-                throw result switch
-                {
-                    -3 => new AppLockDeadlockException("Chosen as a deadlock victim waiting for the email address lock"),
-                    -1 => new AppLockTimeoutException("Timed out waiting for the email address lock"),
-                    _ => new InvalidOperationException($"Could not take the email address lock (sp_getapplock returned {result})")
-                };
-            }
-        }
+        await TakeEmailAddressLockAsync(connection, transaction, newEmail);
 
         string? oldEmail = null;
         var oldVerified = false;
@@ -310,7 +288,50 @@ public partial class DatabaseServices
             await clear.ExecuteNonQueryAsync();
         }
 
+        if (undo != null && oldVerified)
+        {
+            await using var store = new SqlCommand(@"
+                INSERT INTO AccountTokens (UserId, Purpose, TokenHash, Email, ExpiresAt)
+                VALUES (@UserId, @Purpose, @TokenHash, @Email, @ExpiresAt)", connection, transaction);
+            store.Parameters.AddWithValue("@UserId", userId);
+            store.Parameters.AddWithValue("@Purpose", AccountEmailService.UndoChangePurpose);
+            AddTokenHash(store, undo.TokenHash);
+            store.Parameters.AddWithValue("@Email", oldEmail);
+            store.Parameters.AddWithValue("@ExpiresAt", undo.ExpiresAt);
+            await store.ExecuteNonQueryAsync();
+        }
+
         await transaction.CommitAsync();
         return new EmailChangeResult(EmailChangeOutcome.Changed, oldEmail, newEmail, oldVerified);
+    }
+
+    // Two accounts confirming (or restoring) the same address would otherwise take overlapping range
+    // locks on the email index and deadlock; one at a time per address, the second then finds it
+    // taken. Released when the transaction ends. A deadlock victim here is retried like a SQL one.
+    private static async Task TakeEmailAddressLockAsync(SqlConnection connection, SqlTransaction transaction, string email)
+    {
+        await using (var addressLock = new SqlCommand(@"
+            DECLARE @Result INT;
+            EXEC @Result = sp_getapplock @Resource = @Resource, @LockMode = 'Exclusive',
+                 @LockOwner = 'Transaction', @LockTimeout = 10000;
+            SELECT @Result;", connection, transaction))
+        {
+            addressLock.Parameters.AddWithValue("@Resource", "fv-email-change:" + email.ToLowerInvariant());
+            var result = Convert.ToInt32(await addressLock.ExecuteScalarAsync());
+            // -3 is a deadlock victim. -999 with the transaction already ended by the server (seen in
+            // CI) means it was rolled back under us; nothing was committed, so try again like a deadlock
+            if (result < 0)
+            {
+                if (result == -999 && transaction.Connection == null)
+                    result = -3;
+                // -1 is a timeout: the exception handler logs it and answers 503; the rolled-back link use leaves the link reusable
+                throw result switch
+                {
+                    -3 => new AppLockDeadlockException("Chosen as a deadlock victim waiting for the email address lock"),
+                    -1 => new AppLockTimeoutException("Timed out waiting for the email address lock"),
+                    _ => new InvalidOperationException($"Could not take the email address lock (sp_getapplock returned {result})")
+                };
+            }
+        }
     }
 }
