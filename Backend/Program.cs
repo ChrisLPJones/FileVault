@@ -345,11 +345,14 @@ namespace Backend
             // (After UseCors so the browser can still read the error.)
             app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
             {
-                var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+                var feature = context.Features.Get<IExceptionHandlerFeature>();
+                var error = feature?.Error;
+                // The route's pattern, never the path: a path can hold a share link's token
+                var route = (feature?.Endpoint as RouteEndpoint)?.RoutePattern.RawText ?? "(no route)";
                 if (error is AppLockTimeoutException or DatabaseUnavailableException)
                 {
-                    app.Logger.LogError(error, "{Problem} on {Method} {Path}",
-                        error is AppLockTimeoutException ? "Timed out" : "Database unavailable", context.Request.Method, context.Request.Path);
+                    app.Logger.LogError(error, "{Problem} on {Method} {Route}",
+                        error is AppLockTimeoutException ? "Timed out" : "Database unavailable", context.Request.Method, route);
                     context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     context.Response.Headers.RetryAfter = "5";
                     await context.Response.WriteAsJsonAsync(new { error = "The server is busy. Please try again in a moment." });
@@ -362,7 +365,7 @@ namespace Backend
                     await context.Response.WriteAsJsonAsync(new { error = "The request is too large." });
                     return;
                 }
-                app.Logger.LogError(error, "Unhandled error on {Method} {Path}", context.Request.Method, context.Request.Path);
+                app.Logger.LogError(error, "Unhandled error on {Method} {Route}", context.Request.Method, route);
 
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 await context.Response.WriteAsJsonAsync(new { error = "An internal error has occurred" });

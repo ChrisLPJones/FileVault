@@ -67,6 +67,52 @@ namespace Backend.Test
             (await RefreshAsync(client, CookieOf(refreshed))).StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
+        // A share link's path holds its token, so error lines name the route instead
+        [Fact]
+        public async Task ErrorLines_NameTheRoute_NeverThePathOrQuery()
+        {
+            var user = await TestAccounts.CreateAsync(_api, "lines");
+            var logs = new CapturingLoggerProvider();
+            var configured = _api.Services.GetRequiredService<IConfiguration>();
+            // As deployed (Production, with its log levels), keeping the keys the test host signed in with
+            await using var app = _api.WithWebHostBuilder(builder =>
+            {
+                builder.UseEnvironment("Production").ConfigureLogging(logging => logging.AddProvider(logs));
+                foreach (var key in new[] { "Jwt:Key", "Encryption:MasterKey" })
+                    builder.UseSetting(key, configured[key]);
+            });
+            var anonymous = app.CreateClient();
+            var signedIn = app.CreateClient();
+            signedIn.DefaultRequestHeaders.Authorization = user.Client.DefaultRequestHeaders.Authorization;
+            // Shaped like a real token, so that it is looked up
+            var token = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var fileId = Guid.NewGuid().ToString();
+            const string query = "?secret=InTheQuery";
+            var password = new { password = "Typed-password-1" };
+
+            // 503: the access token can't be checked
+            await _db.ExecuteAsync("EXEC sp_rename 'Users.TokensValidAfter', 'Renamed', 'COLUMN'");
+            (await signedIn.GetAsync($"/s/{token}{query}")).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+            (await signedIn.GetAsync($"/download/{fileId}{query}")).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+            await _db.ExecuteAsync("EXEC sp_rename 'Users.Renamed', 'TokensValidAfter', 'COLUMN'");
+
+            // 500: any other failure
+            await _db.ExecuteAsync("EXEC sp_rename 'Shares', 'SharesGone'");
+            await _db.ExecuteAsync("EXEC sp_rename 'Files', 'FilesGone'");
+            (await anonymous.GetAsync($"/s/{token}{query}")).StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+            (await anonymous.PostAsJsonAsync($"/s/{token}/download{query}", password)).StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+            (await signedIn.GetAsync($"/download/{fileId}{query}")).StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+
+            var all = string.Join("\n", logs.Messages.Select(m => m.Message));
+            all.Should().Contain("Database unavailable on GET /s/{token}")
+                .And.Contain("Database unavailable on GET /download/{fileId}")
+                .And.Contain("Unhandled error on GET /s/{token}")
+                .And.Contain("Unhandled error on POST /s/{token}/download")
+                .And.Contain("Unhandled error on GET /download/{fileId}");
+            foreach (var secret in new[] { token, fileId, "InTheQuery", password.password })
+                all.Should().NotContain(secret);
+        }
+
         private static string CookieOf(HttpResponseMessage response) =>
             response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith("fv_refresh=")).Split(';')[0];
 

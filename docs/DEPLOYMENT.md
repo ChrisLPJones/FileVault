@@ -614,9 +614,10 @@ warn: Backend.Services.SecurityEventLog[0] FV_SECURITY event=login_failed user=j
   publishes `3000:8080` on all interfaces for local use, so there `ip=` can be forged by anyone who reaches that port.
 - Anchor the Wazuh decoder or rule on the start of the line,
   `^warn: Backend.Services.SecurityEventLog\[0\] FV_SECURITY `, not on the bare text: other log lines
-  (the log email sender's body, error-path request paths) can contain `FV_SECURITY`.
-- Ship only `FV_SECURITY` lines from the API container log. The rest can contain share tokens (in
-  error-path request paths) and, self-hosted without SMTP, password reset and confirmation links.
+  (the log email sender's body, exception text) can contain `FV_SECURITY`.
+- Ship only `FV_SECURITY` lines from the API container log. The API's error lines name the route (such as
+  `/s/{token}`), not the request's path, but self-hosted without SMTP the rest of the log holds password
+  reset and confirmation links, and error lines carry exception text and account details.
 - `rate_limited` is written for every rejected request, so group or throttle it per IP in the SIEM. The
   container log rotates at 3 x 10 MB, so the collector must keep up.
 - The lines hold email addresses and IP addresses (personal data) and survive account deletion: set the
